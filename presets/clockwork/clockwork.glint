@@ -1,0 +1,149 @@
+# Clockwork: brass gears meshing on a steel plate. Equal radius/teeth ratio => the teeth mesh;
+# speeds follow the tooth ratios.
+
+[preset]
+name        = "clockwork"
+author      = "glint"
+description = "Meshing brass gears, warm studio light, dust in the air."
+version     = 1
+
+[render]
+mode            = half
+fps             = 30
+scale           = auto
+exposure        = 1.05
+tonemap         = agx
+bloom           = 0.2
+bloom_threshold = 1.6
+ao              = 1.0
+ao_radius       = 0.18
+gi              = 0.7
+contrast        = 1.12
+saturation      = 1.05
+vignette        = 0.5
+
+[environment]
+background        = #0e0d0c
+sky_top           = #b5a78c
+sky_horizon       = #4a4238
+ground            = #080706
+ambient           = 0.45
+volume_density    = 0.0
+volume_color      = #fff0dc
+volume_anisotropy = 0.5
+volume_far        = 6
+volume_steps      = 16
+
+[camera]
+fov      = 36
+eye      = 1.5 -2.5 5.4
+eye.anim = sine(0.02, 0.35 0.2 0)
+target   = 0.15 -0.05 0
+
+[material brass]
+base      = #d9a94e
+metallic  = 1.0
+roughness = 0.42
+pattern   = noise(0.05, 0.12)
+
+[material steel]
+base      = #9aa0a8
+metallic  = 1.0
+roughness = 0.3
+
+[material plate]
+base      = #2a2b2f
+metallic  = 0.7
+roughness = 0.45
+pattern   = stripes(0.004, x)
+
+[mesh plate]
+geometry = box(14, 10, 0.05)
+material = plate
+position = 0 0 -0.12
+
+[mesh a]
+geometry      = gear(16, 0.6, 0.1, 0.11, 0.06)
+material      = brass
+rotation      = 0 0 0
+rotation.anim = spin(0.05, 0 0 1)
+
+[mesh b]
+geometry      = gear(8, 0.3, 0.1, 0.11, 0.04)
+material      = steel
+position      = 0.9 0 0
+rotation      = 0 0 15
+rotation.anim = spin(-0.1, 0 0 1)
+
+[mesh c]
+geometry      = gear(11, 0.4125, 0.1, 0.11, 0.05)
+material      = brass
+position      = -0.651 0.776 0
+rotation      = 0 0 6
+rotation.anim = spin(-0.0727, 0 0 1)
+
+[mesh d]
+geometry      = gear(24, 0.9, 0.1, 0.11, 0.08)
+material      = brass
+position      = 1.5 -1.039 -0.0
+rotation      = 0 0 3
+rotation.anim = spin(0.0333, 0 0 1)
+
+[mesh e]
+geometry      = gear(7, 0.2625, 0.1, 0.11, 0.035)
+material      = steel
+position      = -1.285 0.545 0
+rotation      = 0 0 9
+rotation.anim = spin(0.114, 0 0 1)
+
+[mesh axle_a]
+geometry = cylinder(0.055, 0.22, 20)
+material = steel
+rotation = 90 0 0
+
+[mesh axle_b]
+geometry = cylinder(0.035, 0.22, 20)
+material = brass
+position = 0.9 0 0
+rotation = 90 0 0
+
+[mesh axle_c]
+geometry = cylinder(0.045, 0.22, 20)
+material = steel
+position = -0.651 0.776 0
+rotation = 90 0 0
+
+[mesh axle_d]
+geometry = cylinder(0.07, 0.22, 20)
+material = steel
+position = 1.5 -1.039 0
+rotation = 90 0 0
+
+[mesh axle_e]
+geometry = cylinder(0.03, 0.22, 20)
+material = brass
+position = -1.285 0.545 0
+rotation = 90 0 0
+
+[light key]
+type      = softbox
+position  = -1.8 2.2 2.2
+target    = 0.2 -0.2 0
+size      = 1.6 0.5
+color     = #ffe2bd
+intensity = 2.6
+range     = 8
+shadow    = on
+
+[light rim]
+type      = directional
+direction = -0.5 0.3 -1
+color     = #9fb6ff
+intensity = 0.6
+
+[light fill]
+type      = point
+position  = 1.6 -1.2 1.4
+color     = #ffcf99
+intensity = 0.6
+range     = 5

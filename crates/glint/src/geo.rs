@@ -395,6 +395,7 @@ pub fn build(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Geo {
             "capsule" => capsule(num(a, 0, 0.25), num(a, 1, 1.0), num(a, 2, 24.0) as usize),
             "lathe" => lathe(&a.first().map(pts2).unwrap_or_default(), num(a, 1, 32.0) as usize).finish(),
             "extrude" => extrude(&a.first().map(pts2).unwrap_or_default(), num(a, 1, 0.1)),
+            "gear" => gear(num(a, 0, 12.0) as usize, num(a, 1, 0.5), num(a, 2, 0.08), num(a, 3, 0.06), num(a, 4, 0.0)),
             "sweep" => {
                 let prof = a.first().map(pts2).unwrap_or_default();
                 let curve = match a.get(1) {
@@ -440,4 +441,59 @@ mod tests {
         let blade = sweep(&[(0.0, 0.1), (0.02, 0.0), (0.0, -0.1), (-0.02, 0.0)], Curve::Line(1.0), 0.0, 0.0);
         assert!(!blade.tri.is_empty());
     }
+}
+
+/// Spur gear in the XY plane, extruded along Z. `tooth` = tooth height; `hole` = axle hole radius (0 = none).
+/// Tooth pitch matches for gears of equal `radius / teeth`, so such pairs mesh.
+pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32) -> Geo {
+    let teeth = teeth.max(3);
+    let (r_root, r_tip) = (radius - tooth * 0.5, radius + tooth * 0.5);
+    // per tooth: root, rise, tip, fall (trapezoid teeth)
+    let mut outline = Vec::with_capacity(teeth * 4);
+    for i in 0..teeth {
+        let a0 = i as f32 / teeth as f32 * 2.0 * PI;
+        let step = 2.0 * PI / teeth as f32;
+        for (f, r) in [(0.0, r_root), (0.18, r_tip), (0.45, r_tip), (0.63, r_root)] {
+            let a = a0 + f * step;
+            outline.push((a.cos() * r, a.sin() * r));
+        }
+    }
+    let z = depth * 0.5;
+    let mut g = Geo::default();
+    let n = outline.len();
+    // side walls
+    for k in 0..n {
+        let (a, b) = (outline[k], outline[(k + 1) % n]);
+        let mut nn = v3(b.1 - a.1, -(b.0 - a.0), 0.0);
+        let mid = v3((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, 0.0);
+        if nn.dot(mid) < 0.0 {
+            nn = -nn;
+        }
+        g.quad(v3(a.0, a.1, -z), v3(b.0, b.1, -z), v3(b.0, b.1, z), v3(a.0, a.1, z), nn);
+    }
+    // faces: ring between the hole (or centre) and the outline
+    let inner = hole.max(0.0);
+    for (zz, nz) in [(z, 1.0), (-z, -1.0)] {
+        let nrm = v3(0.0, 0.0, nz);
+        for k in 0..n {
+            let (a, b) = (outline[k], outline[(k + 1) % n]);
+            let (aa, ab) = (a.1.atan2(a.0), b.1.atan2(b.0));
+            let ia = (aa.cos() * inner, aa.sin() * inner);
+            let ib = (ab.cos() * inner, ab.sin() * inner);
+            g.quad(v3(ia.0, ia.1, zz), v3(a.0, a.1, zz), v3(b.0, b.1, zz), v3(ib.0, ib.1, zz), nrm);
+        }
+    }
+    // axle hole wall
+    if inner > 0.0 {
+        let seg = 32;
+        for k in 0..seg {
+            let a0 = k as f32 / seg as f32 * 2.0 * PI;
+            let a1 = (k + 1) as f32 / seg as f32 * 2.0 * PI;
+            let am = (a0 + a1) * 0.5;
+            let nn = v3(-am.cos(), -am.sin(), 0.0);
+            let p = |a: f32, zz: f32| v3(a.cos() * inner, a.sin() * inner, zz);
+            g.quad(p(a0, -z), p(a1, -z), p(a1, z), p(a0, z), nn);
+        }
+    }
+    g.finish()
 }

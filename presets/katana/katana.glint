@@ -60,9 +60,9 @@ emissive_strength = 1.6
 emissive_strength.anim = pulse(0.2, 0.15)
 
 [material iron]
-base      = #1b1c1e
-metallic  = 0.9
-roughness = 0.6
+base      = #3b3630
+metallic  = 0.75
+roughness = 0.42
 
 [material wrap]
 base      = #121314
@@ -97,6 +97,27 @@ parent   = sword
 geometry = cylinder(0.042, 0.007, 40)
 material = iron
 position = 0.0 0 0
+rotation = 0 0 90
+
+[mesh tsuba_rim]
+parent   = sword
+geometry = torus(0.041, 0.0045, 48, 10)
+material = iron
+position = 0.0 0 0
+rotation = 0 0 90
+
+[mesh kashira]
+parent   = sword
+geometry = capsule(0.0175, 0.012, 20)
+material = iron
+position = 0.272 0 0
+rotation = 0 0 90
+
+[mesh fuchi]
+parent   = sword
+geometry = cylinder(0.0185, 0.012, 24)
+material = iron
+position = 0.011 0 0
 rotation = 0 0 90
 
 [mesh tsuka]
