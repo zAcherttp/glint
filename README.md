@@ -25,6 +25,7 @@ cargo install --git https://github.com/zAcherttp/glint glint-cli
 glint                 # katana
 glint orbs --stats
 glint katana orbs --cycle 60
+glint all             # every built-in, one minute each
 glint list
 ```
 

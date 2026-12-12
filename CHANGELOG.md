@@ -11,6 +11,7 @@
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
 - Frame-budget governor halves AO/GI rays before it lowers the resolution.
+- `glint all` runs every built-in; several presets cycle every 60 s by default.
 - Idle rate: a still image sends nothing and drops to 2 fps; keys still exit at once.
 - Split-tone colour grade: `tint_shadows`, `tint_mids`, `tint_highlights`.
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.

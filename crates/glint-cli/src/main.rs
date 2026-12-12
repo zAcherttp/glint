@@ -20,6 +20,7 @@ glint - terminal screensavers (glintfx engine)
 
 USAGE:
   glint [run] [PRESET...]          run presets; any key exits; preset files hot-reload on save
+                                   several presets take turns (--cycle, default 60 s); `all` = every built-in
   glint list                       list presets
   glint new NAME [FROM]            scaffold ./presets/NAME/NAME.glint from a built-in (katana)
   glint snap PRESET OUT [--t T]    one frame: OUT.png (+ OUT-raw.png) or OUT.ans
@@ -282,11 +283,23 @@ fn main() {
                 _ => a.pos.clone(),
             };
             let names = if names.is_empty() { vec!["katana".to_string()] } else { names };
+            // `all` = every built-in, unless a preset of that name exists on disk
+            let names: Vec<String> = names
+                .into_iter()
+                .flat_map(|n| match n.as_str() {
+                    "all" if find_file("all").is_none() => BUILTIN.iter().map(|b| b.0.to_string()).collect(),
+                    _ => vec![n],
+                })
+                .collect();
+            let mut run = a.run.clone();
+            if names.len() > 1 && run.cycle.is_none() {
+                run.cycle = Some(60.0); // several presets: a show, one minute each
+            }
             names
                 .iter()
                 .map(|n| open(n, &a.ov))
                 .collect::<Result<Vec<_>, _>>()
-                .and_then(|savers| glintfx::run(savers, a.run.clone()))
+                .and_then(|savers| glintfx::run(savers, run))
         }
     };
     if let Err(e) = res {
