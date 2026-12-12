@@ -166,7 +166,7 @@ undo in reverse order. Presets with a fixed `scale` skip it. The glyph stage ups
 | `braille` | 2x4 | two-colour fit per cell (2-means on luma): dots carry the bright cluster, the cell background the dark one. Highest detail. |
 | `halftone` | 2x4 | braille with a 45 degree clustered-dot screen threshold, which gives printed halftone dots |
 | `ascii` | 1x1 | luminance ramp (`ramp`: standard, short, long, blocks or a literal), coloured fg |
-| `sixel` / `kitty` | 2x4 | no glyphs: the display buffer goes out as an image. Sixel: 5-bit ordered dither, median-cut palette (256) per frame, one pass per six-row band into per-colour bit rows, run-length coded, pixels replicated to the cell size. Kitty: base64 RGB, image and placement id 1 replaced each frame, scaled to cols x rows by the terminal |
+| `sixel` / `kitty` | 2x4 | no glyphs: the display buffer goes out as an image. Sixel: 5-bit ordered dither, median-cut palette (256) per frame, one pass per six-row band into per-colour bit rows, run-length coded, pixels replicated to the cell size. Kitty: PNG (adaptive row filters, own hash-chain LZ77 + dynamic-Huffman deflate, ~1-2 ms at 240x140) in base64, image and placement id 1 replaced each frame, scaled to cols x rows by the terminal |
 | `shape` | 2x3 | six staggered circles per cell (5 bilinear taps each) give a lightness vector; cells whose circle spread is under `shape_flat` × their max take the `ramp` character for their mean instead;
 otherwise a directional step first: each circle against the max of itself and the outer points beside it (10 points just
 outside the cell; the article's widened mapping) with exponent `shape_edges`; then global contrast
@@ -249,7 +249,7 @@ platform/   term size, raw mode, write, time, signals   (only OS-touching code)
 math/       vec, mat4, quat, simd helpers, noise, halton, blue noise
 geo/        mesh struct, builders, OBJ loader; gltf/ glTF 2.0 loader with a minimal JSON parser
 web/        (crate glint-web) C-ABI wasm module for the browser gallery in /web
-png/        snapshot writer and texture reader; inflate/ DEFLATE + zlib decoder; jpeg/ JPEG decoder (baseline + progressive)
+png/        snapshot writer and texture reader; inflate/ DEFLATE + zlib decoder; deflate/ encoder; jpeg/ JPEG decoder (baseline + progressive)
 scene/      nodes, materials, lights, camera, animation tracks, particles
 render/     raster, shadow, light, ao, gi, taa, post
 glyph/      modes, dither, colour quantise

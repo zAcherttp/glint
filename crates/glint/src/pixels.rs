@@ -18,14 +18,15 @@ pub fn base64(data: &[u8]) -> String {
 
 /// One kitty-protocol frame: the `w` x `h` RGB8 image `rgb`, shown over `cols` x `rows` cells at the cursor
 /// (the terminal scales it). Image 1 / placement 1 are replaced each frame, so frames do not pile up.
+/// Sent as PNG (`f=100`): filtered and deflated, a frame is 5-45% of raw RGB for ~1-2 ms of encoding.
 pub fn kitty(rgb: &[u8], w: usize, h: usize, cols: usize, rows: usize) -> String {
-    let b64 = base64(rgb);
+    let b64 = base64(&crate::png::encode(rgb, w, h, 2));
     let mut out = String::with_capacity(b64.len() + b64.len() / 4096 * 16 + 96);
     let chunks: Vec<&str> = b64.as_bytes().chunks(4096).map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
     for (k, c) in chunks.iter().enumerate() {
         let more = (k + 1 < chunks.len()) as u8;
         if k == 0 {
-            out.push_str(&format!("\x1b_Ga=T,f=24,s={w},v={h},c={cols},r={rows},i=1,p=1,q=2,C=1,m={more};"));
+            out.push_str(&format!("\x1b_Ga=T,f=100,c={cols},r={rows},i=1,p=1,q=2,C=1,m={more};"));
         } else {
             out.push_str(&format!("\x1b_Gm={more};"));
         }

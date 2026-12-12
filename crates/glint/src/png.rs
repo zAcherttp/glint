@@ -1,4 +1,4 @@
-//! Minimal PNG writer (RGB8, zlib "stored" blocks) for snapshots, and a reader for textures
+//! PNG writer (RGB8, adaptive row filters, real deflate) for snapshots and kitty frames, and a reader for textures
 //! (every colour type, bit depths 1-16, all filters; not interlaced). No dependencies.
 
 use std::io::Write;
@@ -23,37 +23,70 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-pub fn write_rgb(path: &Path, w: usize, h: usize, rgb: &[u8]) -> std::io::Result<()> {
-    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+/// PNG bytes for an RGB8 image: each row gets the filter (none, sub, up, average, Paeth) with the smallest
+/// sum of absolute residuals, then [`crate::deflate::zlib`] with hash chains of `chain` candidates.
+pub fn encode(rgb: &[u8], w: usize, h: usize, chain: usize) -> Vec<u8> {
+    let stride = w * 3;
+    let mut raw = Vec::with_capacity((stride + 1) * h);
+    let mut cand = vec![0u8; stride];
+    let mut best = vec![0u8; stride];
+    let zero = vec![0u8; stride];
     for y in 0..h {
-        raw.push(0);
-        raw.extend_from_slice(&rgb[y * w * 3..(y + 1) * w * 3]);
+        let row = &rgb[y * stride..(y + 1) * stride];
+        let up = if y > 0 { &rgb[(y - 1) * stride..y * stride] } else { &zero[..] };
+        let mut best_f = 0u8;
+        let mut best_cost = u64::MAX;
+        for f in 0..5u8 {
+            let mut cost = 0u64;
+            for i in 0..stride {
+                let a = if i >= 3 { row[i - 3] } else { 0 };
+                let c = if i >= 3 { up[i - 3] } else { 0 };
+                let b = up[i];
+                let p = match f {
+                    0 => 0,
+                    1 => a,
+                    2 => b,
+                    3 => ((a as u16 + b as u16) / 2) as u8,
+                    _ => paeth(a, b, c),
+                };
+                let r = row[i].wrapping_sub(p);
+                cand[i] = r;
+                cost += (r as i8).unsigned_abs() as u64;
+            }
+            if cost < best_cost {
+                best_cost = cost;
+                best_f = f;
+                std::mem::swap(&mut best, &mut cand);
+            }
+        }
+        raw.push(best_f);
+        raw.extend_from_slice(&best);
     }
-    let mut z = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    for (i, b) in blocks.iter().enumerate() {
-        z.push(if i + 1 == blocks.len() { 1 } else { 0 });
-        let n = b.len() as u16;
-        z.extend_from_slice(&n.to_le_bytes());
-        z.extend_from_slice(&(!n).to_le_bytes());
-        z.extend_from_slice(b);
-    }
-    let (mut a, mut bb) = (1u32, 0u32);
-    for &x in &raw {
-        a = (a + x as u32) % 65521;
-        bb = (bb + a) % 65521;
-    }
-    z.extend_from_slice(&((bb << 16) | a).to_be_bytes());
-
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(w as u32).to_be_bytes());
     ihdr.extend_from_slice(&(h as u32).to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IDAT", &crate::deflate::zlib(&raw, chain));
     chunk(&mut out, b"IEND", &[]);
-    std::fs::File::create(path)?.write_all(&out)
+    out
+}
+
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let p = a as i16 + b as i16 - c as i16;
+    let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+pub fn write_rgb(path: &Path, w: usize, h: usize, rgb: &[u8]) -> std::io::Result<()> {
+    std::fs::File::create(path)?.write_all(&encode(rgb, w, h, 32))
 }
 
 /// An 8-bit RGBA image, rows top to bottom.

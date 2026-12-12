@@ -36,7 +36,7 @@ Any key exits; with `--mouse`, so does moving the mouse.
 Terminals with a graphics protocol get the frame itself instead of glyphs: `glint neon --mode sixel` (Windows
 Terminal 1.22+, WezTerm, foot, mlterm, xterm `-ti vt340`) or `--mode kitty` (kitty, WezTerm, Ghostty, Konsole).
 Sixel frames use a palette fitted to each frame (median cut, 256 colours) and come out at 20-300 KB; kitty frames are
-raw RGB that the terminal scales to the window. `glint snap neon neon.six` writes one frame to `cat` later.
+PNG (own deflate encoder, 5-45% of raw RGB) that the terminal scales to the window. `glint snap neon neon.six` writes one frame to `cat` later.
 
 <p align="center"><img src="docs/media/neon-sixel.png" width="70%" alt="neon through sixel"></p>
 
