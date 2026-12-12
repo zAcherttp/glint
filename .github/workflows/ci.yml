@@ -18,6 +18,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace
+      - name: engine without the terminal layer (embedding, WASM, ports)
+        run: cargo clippy --release -p glintfx --no-default-features -- -D warnings
       - name: upload golden diffs on failure
         if: failure()
         uses: actions/upload-artifact@v7

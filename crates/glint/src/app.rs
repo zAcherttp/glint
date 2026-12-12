@@ -1,10 +1,12 @@
 //! Frame loop (live terminal), offscreen snapshots and benchmarks.
 
 use crate::glyph::{cell_pixels, Cell, Glypher};
+use crate::png;
 use crate::present::Presenter;
 use crate::render::{self, Renderer};
 use crate::scene::{Mode, Scene};
-use crate::{png, Saver};
+#[cfg(feature = "term")]
+use crate::Saver;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -32,6 +34,7 @@ pub(crate) fn internal_size(cols: usize, rows: usize, mode: Mode, scale: f32) ->
     (w, h, pa)
 }
 
+#[cfg(feature = "term")]
 fn draw_text(cells: &mut [Cell], cols: usize, row: usize, text: &str) {
     for (i, ch) in text.chars().enumerate().take(cols) {
         cells[row * cols + i] = Cell { ch, fg: [230, 230, 230], bg: [20, 20, 24] };
