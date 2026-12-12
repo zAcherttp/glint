@@ -19,11 +19,13 @@ pub struct RunOptions {
     /// Seconds per saver when several are given.
     pub cycle: Option<f32>,
     pub time_scale: f32,
+    /// Exit on mouse movement or clicks too (turns on mouse reporting), like a desktop screensaver.
+    pub mouse: bool,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { size: None, stats: false, cycle: None, time_scale: 1.0 }
+        RunOptions { size: None, stats: false, cycle: None, time_scale: 1.0, mouse: false }
     }
 }
 
@@ -61,7 +63,7 @@ mod live {
     fn restore_terminal() {
         let mut out = io::stdout();
         let _ = out.write_all(b"\x1b[0m\x1b[?2026l");
-        let _ = execute!(out, cursor::Show, terminal::LeaveAlternateScreen);
+        let _ = execute!(out, event::DisableMouseCapture, cursor::Show, terminal::LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
         let _ = out.flush();
     }
@@ -81,6 +83,9 @@ mod live {
         let mut out = io::stdout().lock();
         execute!(out, terminal::EnterAlternateScreen, cursor::Hide, terminal::Clear(terminal::ClearType::All))
             .map_err(|e| e.to_string())?;
+        if opts.mouse {
+            execute!(out, event::EnableMouseCapture).map_err(|e| e.to_string())?;
+        }
 
         let term_size = || -> (usize, usize) {
             opts.size.unwrap_or_else(|| terminal::size().map(|(c, r)| (c as usize, r as usize)).unwrap_or((100, 30)))
@@ -110,6 +115,8 @@ mod live {
                 match event::read() {
                     Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => break 'outer,
                     Ok(Event::Resize(_, _)) => resized = true,
+                    // a short grace period: some terminals report the pointer once when reporting starts
+                    Ok(Event::Mouse(_)) if opts.mouse && start.elapsed() > Duration::from_millis(600) => break 'outer,
                     _ => {}
                 }
             }

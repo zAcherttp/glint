@@ -29,7 +29,7 @@ glint all             # every built-in, one minute each
 glint list
 ```
 
-Any key exits.
+Any key exits; with `--mouse`, so does moving the mouse.
 
 ## As a real screensaver
 
@@ -37,7 +37,7 @@ tmux, after 10 idle minutes (any key returns to your session):
 
 ```
 set -g lock-after-time 600
-set -g lock-command "glint katana neon --cycle 120"
+set -g lock-command "glint katana neon aurora --cycle 120 --mouse"
 ```
 
 zsh, when the prompt sits idle:

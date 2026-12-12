@@ -35,6 +35,7 @@ FLAGS:
   --mode half|quad|braille|halftone|ascii   --color truecolor|256|16
   --fps N   --scale auto|0.3..1   --size COLSxROWS   --stats
   --cycle SECONDS   --time-scale X
+  --mouse   exit on mouse movement or clicks too, not only on keys
   --set SECTION:KEY=VALUE   override any preset key, repeatable: --set render:ssr=1
                             --set \"material steel:roughness=0.3\"
 ";
@@ -123,6 +124,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 a.run.size = Some((c.parse().map_err(|_| "bad cols")?, r.parse().map_err(|_| "bad rows")?));
             }
             "--stats" => a.run.stats = true,
+            "--mouse" => a.run.mouse = true,
             "--set" => a.ov.sets.push(val(&mut i)?.to_string()),
             "--cycle" => a.run.cycle = Some(num(val(&mut i)?)?.max(1.0)),
             "--time-scale" => a.run.time_scale = num(val(&mut i)?)?,
