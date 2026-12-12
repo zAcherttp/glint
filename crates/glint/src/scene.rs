@@ -1,0 +1,760 @@
+//! Scene model built from a `.glint` document, plus per-frame evaluation (animation, transforms).
+
+use crate::geo::{self, Geo};
+use crate::glintfile::{Doc, Section, Val};
+use crate::math::{noise1, v3, Mat4, PI, V3};
+use std::collections::HashMap;
+use std::path::Path;
+
+// ---------- animation ----------
+
+#[derive(Clone, Debug)]
+pub enum Anim {
+    Sine { f: f32, amp: V3 },
+    Pulse { f: f32, depth: f32 },
+    Drift { f: f32, amp: V3 },
+    Flicker { rate: f32, depth: f32 },
+    Orbit { rps: f32, axis: V3 },
+    Spin { rps: f32, axis: V3 },
+    Keys(Vec<(f32, V3)>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub base: V3,
+    pub anim: Option<Anim>,
+    pub seed: u32,
+}
+
+impl Track {
+    pub fn fixed(v: V3) -> Track {
+        Track { base: v, anim: None, seed: 0 }
+    }
+    /// `pivot` is used by orbit.
+    pub fn at(&self, t: f32, pivot: V3) -> V3 {
+        let b = self.base;
+        match &self.anim {
+            None => b,
+            Some(Anim::Sine { f, amp }) => b + *amp * (2.0 * PI * f * t).sin(),
+            Some(Anim::Pulse { f, depth }) => b * (1.0 + depth * (2.0 * PI * f * t).sin()),
+            Some(Anim::Drift { f, amp }) => {
+                let s = self.seed;
+                b + v3(
+                    amp.x * noise1(t * f, s ^ 0x11),
+                    amp.y * noise1(t * f, s ^ 0x22),
+                    amp.z * noise1(t * f, s ^ 0x33),
+                )
+            }
+            Some(Anim::Flicker { rate, depth }) => b * (1.0 - depth * (noise1(t * rate, self.seed) * 0.5 + 0.5)),
+            Some(Anim::Orbit { rps, axis }) => pivot + (b - pivot).rotate(axis.norm(), 2.0 * PI * rps * t),
+            Some(Anim::Spin { rps, axis }) => b + *axis * (360.0 * rps * t),
+            Some(Anim::Keys(k)) => {
+                if k.is_empty() {
+                    return b;
+                }
+                if t <= k[0].0 {
+                    return k[0].1;
+                }
+                for w in k.windows(2) {
+                    if t <= w[1].0 {
+                        let f = (t - w[0].0) / (w[1].0 - w[0].0).max(1e-6);
+                        return w[0].1.lerp(w[1].1, f);
+                    }
+                }
+                k[k.len() - 1].1
+            }
+        }
+    }
+    pub fn scalar(&self, t: f32) -> f32 {
+        self.at(t, V3::ZERO).x
+    }
+}
+
+fn parse_anim(v: &Val, warn: &mut Vec<String>) -> Option<Anim> {
+    let Val::Call(name, a) = v else {
+        warn.push("animation must be a call like sine(0.1, 1 0 0)".into());
+        return None;
+    };
+    let n = |i: usize, d: f32| a.get(i).and_then(Val::num).unwrap_or(d);
+    let vv = |i: usize, d: V3| a.get(i).and_then(Val::vec3).unwrap_or(d);
+    Some(match name.as_str() {
+        "sine" => Anim::Sine { f: n(0, 0.1), amp: vv(1, V3::ONE) },
+        "pulse" => Anim::Pulse { f: n(0, 0.2), depth: n(1, 0.2) },
+        "drift" => Anim::Drift { f: n(0, 0.05), amp: vv(1, V3::splat(0.1)) },
+        "flicker" => Anim::Flicker { rate: n(0, 8.0), depth: n(1, 0.3) },
+        "orbit" => Anim::Orbit { rps: n(0, 0.02), axis: vv(1, V3::Y) },
+        "spin" => Anim::Spin { rps: n(0, 0.05), axis: vv(1, V3::Y) },
+        "keys" => {
+            let mut keys = Vec::new();
+            for arg in a {
+                if let Val::Vec(x) = arg {
+                    let val = match x.len() {
+                        2 => V3::splat(x[1]),
+                        n if n >= 4 => v3(x[1], x[2], x[3]),
+                        _ => continue,
+                    };
+                    keys.push((x[0], val));
+                }
+            }
+            Anim::Keys(keys)
+        }
+        other => {
+            warn.push(format!("unknown animation `{other}`"));
+            return None;
+        }
+    })
+}
+
+fn track(sec: &Section, key: &str, d: V3, seed: u32, warn: &mut Vec<String>) -> Track {
+    let base = sec.get(key).and_then(|v| v.color()).unwrap_or(d);
+    let anim = sec.get(&format!("{key}.anim")).and_then(|v| parse_anim(v, warn));
+    Track { base, anim, seed }
+}
+
+fn track1(sec: &Section, key: &str, d: f32, seed: u32, warn: &mut Vec<String>) -> Track {
+    let base = sec.get(key).and_then(Val::num).map(V3::splat).unwrap_or(V3::splat(d));
+    let anim = sec.get(&format!("{key}.anim")).and_then(|v| parse_anim(v, warn));
+    Track { base, anim, seed }
+}
+
+// ---------- scene types ----------
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    None,
+    Checker(f32),
+    Stripes { scale: f32, axis: usize },
+    Noise { scale: f32, amount: f32 },
+    Diamonds { scale: f32, color2: V3 },
+    WaveLine { axis: usize, freq: f32, amp: f32, width: f32, color2: V3, offset: f32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Material {
+    pub name: String,
+    pub base: V3,
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: V3,
+    pub strength: Track,
+    pub pattern: Pattern,
+}
+
+impl Material {
+    fn default_grey() -> Material {
+        Material {
+            name: "default".into(),
+            base: V3::splat(0.6),
+            metallic: 0.0,
+            roughness: 0.6,
+            emissive: V3::ZERO,
+            strength: Track::fixed(V3::ONE),
+            pattern: Pattern::None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub pos: Track,
+    pub rot: Track,
+    pub scale: Track,
+    pub geo: usize,
+    pub material: usize,
+    pub visible: bool,
+    pub cast_shadow: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightKind {
+    Directional,
+    Point,
+    Spot,
+    Softbox,
+}
+
+#[derive(Clone, Debug)]
+pub struct Light {
+    pub kind: LightKind,
+    pub pos: Track,
+    pub dir: V3,
+    pub target: V3,
+    pub color: V3,
+    pub intensity: Track,
+    pub range: f32,
+    pub size: (f32, f32),
+    pub shadow: bool,
+    pub cone: f32,
+    pub axis: Option<V3>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Camera {
+    pub fov: f32,
+    pub eye: Track,
+    pub target: Track,
+    pub up: V3,
+    pub near: f32,
+    pub far: f32,
+}
+
+#[derive(Clone, Debug)]
+pub enum Emitter {
+    Point(V3),
+    Node(usize),
+    Box(V3, V3),
+}
+
+#[derive(Clone, Debug)]
+pub struct ParticleCfg {
+    pub emitter: Emitter,
+    pub rate: f32,
+    pub life: f32,
+    pub velocity: V3,
+    pub spread: f32,
+    pub gravity: V3,
+    pub drag: f32,
+    pub size: usize,
+    pub c0: V3,
+    pub c1: V3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Half,
+    /// 2x2 quadrant blocks, two colours per cell fitted to the four pixels
+    Quad,
+    Braille,
+    Halftone,
+    Ascii,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColorDepth {
+    True,
+    C256,
+    C16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tonemap {
+    Agx,
+    Aces,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dither {
+    Bayer,
+    Halftone,
+    None,
+}
+
+#[derive(Clone, Debug)]
+pub struct RenderCfg {
+    pub mode: Mode,
+    pub color: ColorDepth,
+    pub fps: f32,
+    pub scale: Option<f32>, // None = auto
+    pub exposure: f32,
+    pub tonemap: Tonemap,
+    pub bloom: f32,
+    pub bloom_threshold: f32,
+    pub ao: f32,
+    pub ao_radius: f32,
+    pub gi: f32,
+    pub taa: bool,
+    pub dither: Dither,
+    pub halftone_angle: f32,
+    pub halftone_cell: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub lift: f32,
+    pub gain: f32,
+    pub vignette: f32,
+    pub grain: f32,
+    pub levels: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Env {
+    pub background: V3,
+    pub sky_top: V3,
+    pub sky_horizon: V3,
+    pub ground: V3,
+    pub ambient: f32,
+    pub fog: V3,
+    pub fog_density: f32,
+}
+
+impl Env {
+    pub fn sky(&self, d: V3) -> V3 {
+        let y = d.y.clamp(-1.0, 1.0);
+        let c = if y >= 0.0 {
+            self.sky_horizon.lerp(self.sky_top, y.sqrt())
+        } else {
+            self.sky_horizon.lerp(self.ground, (-y).sqrt())
+        };
+        c * self.ambient
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub name: String,
+    pub description: String,
+    pub render: RenderCfg,
+    pub env: Env,
+    pub camera: Camera,
+    pub materials: Vec<Material>,
+    pub geos: Vec<Geo>,
+    pub nodes: Vec<Node>,
+    pub lights: Vec<Light>,
+    pub particles: Vec<ParticleCfg>,
+    pub warnings: Vec<String>,
+}
+
+fn axis_of(v: Option<&Val>) -> usize {
+    match v.and_then(Val::word) {
+        Some("y") => 1,
+        Some("z") => 2,
+        _ => 0,
+    }
+}
+
+fn parse_pattern(v: &Val, warn: &mut Vec<String>) -> Pattern {
+    let Val::Call(name, a) = v else { return Pattern::None };
+    let n = |i: usize, d: f32| a.get(i).and_then(Val::num).unwrap_or(d);
+    let c = |i: usize, d: V3| a.get(i).and_then(Val::color).unwrap_or(d);
+    match name.as_str() {
+        "checker" => Pattern::Checker(n(0, 1.0)),
+        "stripes" => Pattern::Stripes { scale: n(0, 0.1), axis: axis_of(a.get(1)) },
+        "noise" => Pattern::Noise { scale: n(0, 0.1), amount: n(1, 0.3) },
+        "diamonds" => Pattern::Diamonds { scale: n(0, 0.05), color2: c(1, V3::splat(0.2)) },
+        "wave_line" => Pattern::WaveLine {
+            axis: axis_of(a.first()),
+            freq: n(1, 8.0),
+            amp: n(2, 0.005),
+            width: n(3, 0.002),
+            color2: c(4, V3::ONE),
+            offset: n(5, 0.0),
+        },
+        other => {
+            warn.push(format!("unknown pattern `{other}`"));
+            Pattern::None
+        }
+    }
+}
+
+pub fn build(doc: &Doc, dir: &Path) -> Scene {
+    let mut warn = Vec::new();
+    let empty = Section { kind: String::new(), name: String::new(), line: 0, pairs: Vec::new() };
+    let pre = doc.first("preset").unwrap_or(&empty);
+    let r = doc.first("render").unwrap_or(&empty);
+    let e = doc.first("environment").unwrap_or(&empty);
+    let c = doc.first("camera").unwrap_or(&empty);
+
+    let mode = match r.w("mode", "half") {
+        "braille" => Mode::Braille,
+        "halftone" => Mode::Halftone,
+        "ascii" => Mode::Ascii,
+        "half" => Mode::Half,
+        "quad" => Mode::Quad,
+        other => {
+            warn.push(format!("unknown mode `{other}`, using half"));
+            Mode::Half
+        }
+    };
+    let render = RenderCfg {
+        mode,
+        color: match r.w("color", "truecolor") {
+            "256" => ColorDepth::C256,
+            "16" => ColorDepth::C16,
+            _ => ColorDepth::True,
+        },
+        fps: r.f("fps", 30.0),
+        scale: r.get("scale").and_then(Val::num),
+        exposure: r.f("exposure", 1.0),
+        tonemap: match r.w("tonemap", "agx") {
+            "aces" => Tonemap::Aces,
+            "none" => Tonemap::None,
+            _ => Tonemap::Agx,
+        },
+        bloom: r.f("bloom", 0.3),
+        bloom_threshold: r.f("bloom_threshold", 1.0),
+        ao: r.f("ao", 0.8),
+        ao_radius: r.f("ao_radius", 0.3),
+        gi: r.f("gi", 0.5),
+        taa: r.b("taa", true),
+        dither: match r.w("dither", "bayer") {
+            "halftone" => Dither::Halftone,
+            "none" => Dither::None,
+            _ => Dither::Bayer,
+        },
+        halftone_angle: r.f("halftone_angle", 45.0),
+        halftone_cell: r.f("halftone_cell", 4.0),
+        contrast: r.f("contrast", 1.0),
+        saturation: r.f("saturation", 1.0),
+        lift: r.f("lift", 0.0),
+        gain: r.f("gain", 1.0),
+        vignette: r.f("vignette", 0.2),
+        grain: r.f("grain", 0.0),
+        levels: r.f("levels", 0.0),
+    };
+
+    let bg = e.c("background", V3::splat(0.003));
+    let env = Env {
+        background: bg,
+        sky_top: e.c("sky_top", v3(0.3, 0.4, 0.6)),
+        sky_horizon: e.c("sky_horizon", v3(0.2, 0.2, 0.25)),
+        ground: e.c("ground", V3::splat(0.05)),
+        ambient: e.f("ambient", 0.3),
+        fog: e.c("fog", bg),
+        fog_density: e.f("fog_density", 0.0),
+    };
+
+    let camera = Camera {
+        fov: c.f("fov", 40.0),
+        eye: track(c, "eye", v3(0.0, 1.0, 4.0), 7, &mut warn),
+        target: track(c, "target", V3::ZERO, 8, &mut warn),
+        up: c.v("up", V3::Y),
+        near: c.f("near", 0.05),
+        far: c.f("far", 100.0),
+    };
+
+    let mut materials = vec![Material::default_grey()];
+    let mut mat_ix: HashMap<String, usize> = HashMap::new();
+    let mut geos = Vec::new();
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut node_ix: HashMap<String, usize> = HashMap::new();
+    let mut lights = Vec::new();
+    let mut particles = Vec::new();
+
+    for (si, s) in doc.sections.iter().enumerate() {
+        let seed = si as u32 * 7919 + 13;
+        match s.kind.as_str() {
+            "material" => {
+                let m = Material {
+                    name: s.name.clone(),
+                    base: s.c("base", V3::splat(0.6)),
+                    metallic: s.f("metallic", 0.0).clamp(0.0, 1.0),
+                    roughness: s.f("roughness", 0.5).clamp(0.02, 1.0),
+                    emissive: s.c("emissive", V3::ZERO),
+                    strength: track1(s, "emissive_strength", 1.0, seed, &mut warn),
+                    pattern: s.get("pattern").map(|p| parse_pattern(p, &mut warn)).unwrap_or(Pattern::None),
+                };
+                mat_ix.insert(s.name.clone(), materials.len());
+                materials.push(m);
+            }
+            "mesh" => {
+                let g = match s.get("geometry") {
+                    Some(v) => geo::build(v, dir, &mut warn),
+                    None => {
+                        warn.push(format!("[mesh {}] has no geometry", s.name));
+                        geo::cube(0.1, 0.1, 0.1)
+                    }
+                };
+                let material = match s.get("material").and_then(Val::word) {
+                    Some(n) => *mat_ix.get(n).unwrap_or_else(|| {
+                        warn.push(format!("[mesh {}] unknown material `{n}`", s.name));
+                        &0
+                    }),
+                    None => 0,
+                };
+                let parent = match s.get("parent").and_then(Val::word) {
+                    Some(p) => {
+                        let ix = node_ix.get(p).copied();
+                        if ix.is_none() {
+                            warn.push(format!("[mesh {}] parent `{p}` must be defined earlier", s.name));
+                        }
+                        ix
+                    }
+                    None => None,
+                };
+                geos.push(g);
+                node_ix.insert(s.name.clone(), nodes.len());
+                nodes.push(Node {
+                    name: s.name.clone(),
+                    parent,
+                    pos: track(s, "position", V3::ZERO, seed, &mut warn),
+                    rot: track(s, "rotation", V3::ZERO, seed + 1, &mut warn),
+                    scale: track(s, "scale", V3::ONE, seed + 2, &mut warn),
+                    geo: geos.len() - 1,
+                    material,
+                    visible: s.b("visible", true),
+                    cast_shadow: s.b("cast_shadow", true),
+                });
+            }
+            "light" => {
+                let kind = match s.w("type", "point") {
+                    "directional" => LightKind::Directional,
+                    "spot" => LightKind::Spot,
+                    "softbox" => LightKind::Softbox,
+                    _ => LightKind::Point,
+                };
+                lights.push(Light {
+                    kind,
+                    pos: track(s, "position", v3(0.0, 3.0, 0.0), seed, &mut warn),
+                    dir: s.v("direction", v3(0.0, -1.0, 0.0)).norm(),
+                    target: s.v("target", V3::ZERO),
+                    color: s.c("color", V3::ONE),
+                    intensity: track1(s, "intensity", 1.0, seed + 1, &mut warn),
+                    range: s.f("range", 10.0),
+                    size: s.get("size").and_then(Val::vec2).unwrap_or((1.0, 1.0)),
+                    shadow: s.b("shadow", false),
+                    cone: s.f("angle", 30.0),
+                    axis: s.get("axis").and_then(Val::vec3),
+                });
+            }
+            "particles" => {
+                let emitter = match s.get("emitter") {
+                    Some(Val::Ident(n)) | Some(Val::Str(n)) => match node_ix.get(n.as_str()) {
+                        Some(&i) => Emitter::Node(i),
+                        None => {
+                            warn.push(format!("[particles {}] unknown emitter `{n}`", s.name));
+                            Emitter::Point(V3::ZERO)
+                        }
+                    },
+                    Some(Val::Call(n, a)) if n == "box" => Emitter::Box(
+                        a.first().and_then(Val::vec3).unwrap_or(V3::ZERO),
+                        a.get(1).and_then(Val::vec3).unwrap_or(V3::ONE),
+                    ),
+                    Some(v) => Emitter::Point(v.vec3().unwrap_or(V3::ZERO)),
+                    None => Emitter::Point(V3::ZERO),
+                };
+                particles.push(ParticleCfg {
+                    emitter,
+                    rate: s.f("rate", 5.0),
+                    life: s.f("life", 2.0).max(0.05),
+                    velocity: s.v("velocity", v3(0.0, 0.2, 0.0)),
+                    spread: s.f("spread", 0.1),
+                    gravity: s.v("gravity", V3::ZERO),
+                    drag: s.f("drag", 0.5),
+                    size: s.f("size", 1.0).max(1.0) as usize,
+                    c0: s.c("color_start", V3::ONE),
+                    c1: s.c("color_end", V3::ZERO),
+                });
+            }
+            "preset" | "render" | "environment" | "camera" => {}
+            other => warn.push(format!("line {}: unknown section [{other}]", s.line)),
+        }
+    }
+
+    Scene {
+        name: pre.w("name", "untitled").to_string(),
+        description: pre.w("description", "").to_string(),
+        render,
+        env,
+        camera,
+        materials,
+        geos,
+        nodes,
+        lights,
+        particles,
+        warnings: warn,
+    }
+}
+
+// ---------- per-frame evaluation ----------
+
+#[derive(Clone, Debug)]
+pub struct LightF {
+    pub kind: LightKind,
+    pub pos: V3,
+    /// direction light travels (unit)
+    pub dir: V3,
+    pub radiance: V3,
+    pub range: f32,
+    /// softening radius for point lights (emissive proxies)
+    pub soft: f32,
+    pub right: V3,
+    pub up: V3,
+    pub half: (f32, f32),
+    pub shadow: bool,
+    pub cos_cone: f32,
+}
+
+pub struct FrameEval {
+    pub world: Vec<Mat4>,
+    pub strength: Vec<f32>,
+    pub lights: Vec<LightF>,
+    pub eye: V3,
+    pub target: V3,
+}
+
+impl Scene {
+    pub fn eval(&self, t: f32) -> FrameEval {
+        let mut world = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            let local = Mat4::trs(n.pos.at(t, V3::ZERO), n.rot.at(t, V3::ZERO), n.scale.at(t, V3::ZERO));
+            let m = match n.parent {
+                Some(p) => world[p],
+                None => Mat4::IDENTITY,
+            };
+            world.push(m.mul(&local));
+        }
+        let strength: Vec<f32> = self.materials.iter().map(|m| m.strength.scalar(t)).collect();
+        let target = self.camera.target.at(t, V3::ZERO);
+        let eye = self.camera.eye.at(t, target);
+
+        let mut lights = Vec::new();
+        for l in &self.lights {
+            let pos = l.pos.at(t, V3::ZERO);
+            let intensity = l.intensity.scalar(t);
+            if intensity <= 0.0 {
+                continue;
+            }
+            let dir = match l.kind {
+                LightKind::Directional => l.dir,
+                LightKind::Softbox | LightKind::Spot => (l.target - pos).norm(),
+                LightKind::Point => V3::ZERO,
+            };
+            let hint = if dir.y.abs() > 0.95 { v3(0.0, 0.0, 1.0) } else { V3::Y };
+            let right = match l.axis {
+                Some(a) => (a - dir * a.dot(dir)).norm(),
+                None => dir.cross(hint).norm(),
+            };
+            let up = right.cross(dir).norm();
+            lights.push(LightF {
+                kind: l.kind,
+                pos,
+                dir,
+                radiance: l.color * intensity,
+                range: l.range,
+                soft: 0.0,
+                right,
+                up,
+                half: (l.size.0 * 0.5, l.size.1 * 0.5),
+                shadow: l.shadow,
+                cos_cone: (l.cone.to_radians() * 0.5).cos(),
+            });
+        }
+        // emissive proxies: a soft point light per emissive mesh
+        for (i, n) in self.nodes.iter().enumerate() {
+            let m = &self.materials[n.material];
+            if !n.visible || m.emissive.max_c() <= 0.0 {
+                continue;
+            }
+            let g = &self.geos[n.geo];
+            let s = world[i].max_scale();
+            let area = g.area * s * s;
+            let e = m.emissive * strength[n.material];
+            lights.push(LightF {
+                kind: LightKind::Point,
+                pos: world[i].point(g.center),
+                dir: V3::ZERO,
+                radiance: e * (area * 0.5),
+                range: 50.0,
+                soft: g.radius * s,
+                right: V3::ZERO,
+                up: V3::ZERO,
+                half: (0.0, 0.0),
+                shadow: false,
+                cos_cone: -1.0,
+            });
+        }
+        FrameEval { world, strength, lights, eye, target }
+    }
+}
+
+// ---------- builder API (code-driven screensavers) ----------
+
+impl Material {
+    pub fn new(base: V3) -> Material {
+        Material { name: String::new(), base, ..Material::default_grey() }
+    }
+    pub fn metallic(mut self, m: f32) -> Self {
+        self.metallic = m.clamp(0.0, 1.0);
+        self
+    }
+    pub fn roughness(mut self, r: f32) -> Self {
+        self.roughness = r.clamp(0.02, 1.0);
+        self
+    }
+    pub fn emissive(mut self, color: V3, strength: f32) -> Self {
+        self.emissive = color;
+        self.strength = Track::fixed(V3::splat(strength));
+        self
+    }
+    pub fn pattern(mut self, p: Pattern) -> Self {
+        self.pattern = p;
+        self
+    }
+}
+
+impl Light {
+    fn base(kind: LightKind, color: V3, intensity: f32) -> Light {
+        Light {
+            kind,
+            pos: Track::fixed(V3::ZERO),
+            dir: v3(0.0, -1.0, 0.0),
+            target: V3::ZERO,
+            color,
+            intensity: Track::fixed(V3::splat(intensity)),
+            range: 10.0,
+            size: (1.0, 1.0),
+            shadow: false,
+            cone: 30.0,
+            axis: None,
+        }
+    }
+    /// `dir` is the direction the light travels.
+    pub fn directional(dir: V3, color: V3, intensity: f32) -> Light {
+        Light { dir: dir.norm(), ..Light::base(LightKind::Directional, color, intensity) }
+    }
+    pub fn point(pos: V3, color: V3, intensity: f32, range: f32) -> Light {
+        Light { pos: Track::fixed(pos), range, ..Light::base(LightKind::Point, color, intensity) }
+    }
+    /// Rectangle light at `pos` facing `target`; `size` = (long, short).
+    pub fn softbox(pos: V3, target: V3, size: (f32, f32), color: V3, intensity: f32) -> Light {
+        Light {
+            pos: Track::fixed(pos),
+            target,
+            size,
+            shadow: true,
+            ..Light::base(LightKind::Softbox, color, intensity)
+        }
+    }
+    pub fn shadow(mut self, on: bool) -> Self {
+        self.shadow = on;
+        self
+    }
+}
+
+impl Scene {
+    /// Empty scene with engine defaults (same as an empty `.glint` file).
+    pub fn new(name: &str) -> Scene {
+        let mut s = build(&Doc::default(), Path::new("."));
+        s.name = name.to_string();
+        s
+    }
+    pub fn add_material(&mut self, mut m: Material) -> usize {
+        if m.name.is_empty() {
+            m.name = format!("m{}", self.materials.len());
+        }
+        self.materials.push(m);
+        self.materials.len() - 1
+    }
+    /// Add a mesh node; returns its node index (use it to animate `nodes[i].pos/rot/scale`).
+    pub fn add_mesh(&mut self, name: &str, geo: Geo, material: usize) -> usize {
+        self.geos.push(geo.finish());
+        self.nodes.push(Node {
+            name: name.to_string(),
+            parent: None,
+            pos: Track::fixed(V3::ZERO),
+            rot: Track::fixed(V3::ZERO),
+            scale: Track::fixed(V3::ONE),
+            geo: self.geos.len() - 1,
+            material,
+            visible: true,
+            cast_shadow: true,
+        });
+        self.nodes.len() - 1
+    }
+    pub fn add_light(&mut self, l: Light) -> usize {
+        self.lights.push(l);
+        self.lights.len() - 1
+    }
+}

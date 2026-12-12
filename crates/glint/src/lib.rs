@@ -1,0 +1,149 @@
+//! # glintfx
+//!
+//! Tiny CPU rendering engine for terminal screensavers.
+//!
+//! Two ways to make a screensaver:
+//!
+//! 1. **Preset file** (no code): write a `.glint` file and load it with [`load_preset_file`].
+//! 2. **Code**: build a [`Scene`] with the builder API and implement [`Saver`] to animate it.
+//!
+//! ```no_run
+//! use glintfx::prelude::*;
+//!
+//! struct Ring { scene: Scene, ring: usize }
+//!
+//! impl Saver for Ring {
+//!     fn scene(&self) -> &Scene { &self.scene }
+//!     fn update(&mut self, t: f32, _dt: f32) {
+//!         self.scene.nodes[self.ring].rot.base = v3(70.0, t * 20.0, 0.0);
+//!     }
+//! }
+//!
+//! let mut scene = Scene::new("ring");
+//! let gold = scene.add_material(Material::new(rgb(0.9, 0.7, 0.35)).metallic(1.0).roughness(0.25));
+//! let ring = scene.add_mesh("ring", geo::torus(1.0, 0.25, 64, 16), gold);
+//! scene.add_light(Light::softbox(v3(2.0, 3.0, 2.0), V3::ZERO, (3.0, 0.3), V3::ONE, 6.0));
+//! glintfx::run(vec![Box::new(Ring { scene, ring })], RunOptions::default()).unwrap();
+//! ```
+
+pub mod geo;
+pub mod glintfile;
+pub mod glyph;
+pub mod math;
+pub mod png;
+pub mod present;
+pub mod render;
+pub mod scene;
+
+mod app;
+
+#[cfg(feature = "term")]
+pub use app::run;
+pub use app::{bench, render_offscreen, snap, BenchReport, RunOptions};
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub mod prelude {
+    pub use crate::geo::{self, Geo};
+    pub use crate::math::{v3, Mat4, V3};
+    pub use crate::scene::{
+        Anim, Camera, ColorDepth, Light, LightKind, Material, Mode, Pattern, Scene, Tonemap, Track,
+    };
+    pub use crate::{rgb, RunOptions, Saver};
+}
+
+/// sRGB hex-style colour (0..1 components) to linear.
+pub fn rgb(r: f32, g: f32, b: f32) -> math::V3 {
+    use math::srgb_to_linear as l;
+    math::v3(l(r), l(g), l(b))
+}
+
+/// Something the engine can show. Implement `update` to animate from code.
+pub trait Saver {
+    fn scene(&self) -> &scene::Scene;
+    /// Called once per frame before rendering.
+    fn update(&mut self, _t: f32, _dt: f32) {}
+    /// Return `Some(warnings)` when the scene was replaced (hot reload); the renderer resets history.
+    fn poll_reload(&mut self) -> Option<Vec<String>> {
+        None
+    }
+}
+
+impl Saver for scene::Scene {
+    fn scene(&self) -> &scene::Scene {
+        self
+    }
+}
+
+/// Parse a `.glint` source string. `dir` resolves relative model paths.
+pub fn load_preset_str(src: &str, dir: &Path) -> Result<scene::Scene, String> {
+    let doc = glintfile::parse(src)?;
+    Ok(scene::build(&doc, dir))
+}
+
+/// Load a `.glint` file.
+pub fn load_preset_file(path: &Path) -> Result<scene::Scene, String> {
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    load_preset_str(&src, path.parent().unwrap_or(Path::new("."))).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A scene edit re-applied after every reload.
+pub type Tweak = Box<dyn Fn(&mut scene::Scene)>;
+
+/// A preset file that reloads itself when it changes on disk: edit the file, see it live.
+pub struct PresetSaver {
+    pub scene: scene::Scene,
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    checked: std::time::Instant,
+    /// applied after every (re)load, e.g. CLI overrides
+    pub tweak: Option<Tweak>,
+}
+
+impl PresetSaver {
+    pub fn open(path: &Path) -> Result<PresetSaver, String> {
+        let scene = load_preset_file(path)?;
+        Ok(PresetSaver {
+            scene,
+            path: path.to_path_buf(),
+            mtime: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+            checked: std::time::Instant::now(),
+            tweak: None,
+        })
+    }
+    pub fn with_tweak(mut self, f: impl Fn(&mut scene::Scene) + 'static) -> Self {
+        f(&mut self.scene);
+        self.tweak = Some(Box::new(f));
+        self
+    }
+}
+
+impl Saver for PresetSaver {
+    fn scene(&self) -> &scene::Scene {
+        &self.scene
+    }
+    fn poll_reload(&mut self) -> Option<Vec<String>> {
+        if self.checked.elapsed().as_millis() < 500 {
+            return None;
+        }
+        self.checked = std::time::Instant::now();
+        let m = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if m == self.mtime {
+            return None;
+        }
+        self.mtime = m;
+        match load_preset_file(&self.path) {
+            Ok(mut s) => {
+                if let Some(t) = &self.tweak {
+                    t(&mut s);
+                }
+                let w = s.warnings.clone();
+                self.scene = s;
+                Some(w)
+            }
+            // keep showing the old scene; report the error
+            Err(e) => Some(vec![e]),
+        }
+    }
+}

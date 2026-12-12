@@ -1,0 +1,1001 @@
+//! CPU renderer: raster G-buffer -> shadows -> SSAO + SSGI -> deferred lighting -> TAA -> particles -> bloom
+//! -> tonemap/grade. Output is a display-encoded [0,1] RGB buffer.
+
+use crate::math::*;
+use crate::scene::*;
+use std::time::Instant;
+
+pub const BG: u16 = u16::MAX;
+const SHADOW_SIZE: usize = 512;
+const AO_SAMPLES: usize = 6;
+
+// ---------- parallel rows ----------
+
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(16)
+}
+
+/// Run `f(y, row)` for every row of `buf` (width `w`) across threads.
+pub fn par_rows<T: Send>(buf: &mut [T], w: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    let n = threads();
+    let h = buf.len() / w.max(1);
+    if n <= 1 || h < 16 {
+        for (y, row) in buf.chunks_mut(w).enumerate() {
+            f(y, row);
+        }
+        return;
+    }
+    const RPC: usize = 4; // rows per chunk
+    let mut buckets: Vec<Vec<(usize, &mut [T])>> = (0..n).map(|_| Vec::new()).collect();
+    for (i, ch) in buf.chunks_mut(w * RPC).enumerate() {
+        buckets[i % n].push((i * RPC, ch));
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        for b in buckets {
+            s.spawn(move || {
+                for (y0, ch) in b {
+                    for (k, row) in ch.chunks_mut(w).enumerate() {
+                        f(y0 + k, row);
+                    }
+                }
+            });
+        }
+    });
+}
+
+// ---------- rasteriser core ----------
+
+/// Rasterise a screen-space triangle. Vertices are (x, y, 1/w).
+/// Calls f(px, py, perspective-correct barycentrics, view depth).
+#[inline]
+fn raster_tri(w: usize, h: usize, v: [(f32, f32, f32); 3], mut f: impl FnMut(usize, usize, [f32; 3], f32)) {
+    let [a, b, c] = v;
+    let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    if area.abs() < 1e-9 || !area.is_finite() {
+        return;
+    }
+    let inv = 1.0 / area;
+    let minx = a.0.min(b.0).min(c.0).floor().max(0.0) as i64;
+    let maxx = (a.0.max(b.0).max(c.0).ceil() as i64).min(w as i64 - 1);
+    let miny = a.1.min(b.1).min(c.1).floor().max(0.0) as i64;
+    let maxy = (a.1.max(b.1).max(c.1).ceil() as i64).min(h as i64 - 1);
+    if minx > maxx || miny > maxy {
+        return;
+    }
+    for py in miny..=maxy {
+        let y = py as f32 + 0.5;
+        for px in minx..=maxx {
+            let x = px as f32 + 0.5;
+            let l0 = ((c.0 - b.0) * (y - b.1) - (c.1 - b.1) * (x - b.0)) * inv;
+            let l1 = ((a.0 - c.0) * (y - c.1) - (a.1 - c.1) * (x - c.0)) * inv;
+            let l2 = 1.0 - l0 - l1;
+            if l0 < -1e-6 || l1 < -1e-6 || l2 < -1e-6 {
+                continue;
+            }
+            let q = [l0 * a.2, l1 * b.2, l2 * c.2];
+            let s = q[0] + q[1] + q[2];
+            if s <= 0.0 {
+                continue;
+            }
+            f(px as usize, py as usize, [q[0] / s, q[1] / s, q[2] / s], 1.0 / s);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CV {
+    c: [f32; 4],
+    wp: V3,
+    n: V3,
+    op: V3,
+}
+
+fn lerp_cv(a: &CV, b: &CV, t: f32) -> CV {
+    let mut c = [0.0; 4];
+    for i in 0..4 {
+        c[i] = a.c[i] + (b.c[i] - a.c[i]) * t;
+    }
+    CV { c, wp: a.wp.lerp(b.wp, t), n: a.n.lerp(b.n, t), op: a.op.lerp(b.op, t) }
+}
+
+/// Sutherland-Hodgman against w >= near.
+fn clip_near(tri: [CV; 3], near: f32, out: &mut Vec<CV>) {
+    out.clear();
+    for i in 0..3 {
+        let (a, b) = (&tri[i], &tri[(i + 1) % 3]);
+        let (ia, ib) = (a.c[3] >= near, b.c[3] >= near);
+        if ia {
+            out.push(*a);
+        }
+        if ia != ib {
+            let t = (near - a.c[3]) / (b.c[3] - a.c[3]);
+            out.push(lerp_cv(a, b, t));
+        }
+    }
+}
+
+// ---------- buffers ----------
+
+#[derive(Default)]
+pub struct GBuf {
+    pub depth: Vec<f32>,
+    pub pos: Vec<V3>,
+    pub nrm: Vec<V3>,
+    pub opos: Vec<V3>,
+    pub mat: Vec<u16>,
+}
+
+struct ShadowMap {
+    view: Mat4,
+    vp: Mat4,
+    depth: Vec<f32>,
+    texel: f32,
+}
+
+#[derive(Clone)]
+struct Particle {
+    p: V3,
+    v: V3,
+    age: f32,
+    life: f32,
+    cfg: usize,
+    seed: u32,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Times {
+    pub raster: f32,
+    pub shadow: f32,
+    pub ao: f32,
+    pub light: f32,
+    pub taa: f32,
+    pub post: f32,
+}
+
+pub struct Renderer {
+    pub w: usize,
+    pub h: usize,
+    /// pixel height / pixel width
+    pub pixel_aspect: f32,
+    g: GBuf,
+    aogi: Vec<(f32, V3)>,
+    lit: Vec<V3>,
+    hist: Vec<V3>,
+    hist_next: Vec<V3>,
+    hist_valid: bool,
+    hdr: Vec<V3>,
+    pub out: Vec<V3>,
+    prev_vp: Mat4,
+    frame: u32,
+    particles: Vec<Particle>,
+    emit_acc: Vec<f32>,
+    rng: Rng,
+    pub times: Times,
+}
+
+impl Renderer {
+    pub fn new(w: usize, h: usize, pixel_aspect: f32) -> Renderer {
+        let mut r = Renderer {
+            w: 0,
+            h: 0,
+            pixel_aspect,
+            g: GBuf::default(),
+            aogi: Vec::new(),
+            lit: Vec::new(),
+            hist: Vec::new(),
+            hist_next: Vec::new(),
+            hist_valid: false,
+            hdr: Vec::new(),
+            out: Vec::new(),
+            prev_vp: Mat4::IDENTITY,
+            frame: 0,
+            particles: Vec::new(),
+            emit_acc: Vec::new(),
+            rng: Rng(12345),
+            times: Times::default(),
+        };
+        r.resize(w, h, pixel_aspect);
+        r
+    }
+
+    pub fn resize(&mut self, w: usize, h: usize, pixel_aspect: f32) {
+        let (w, h) = (w.max(4), h.max(4));
+        self.pixel_aspect = pixel_aspect;
+        if w == self.w && h == self.h {
+            return;
+        }
+        self.w = w;
+        self.h = h;
+        let n = w * h;
+        self.g = GBuf {
+            depth: vec![f32::INFINITY; n],
+            pos: vec![V3::ZERO; n],
+            nrm: vec![V3::ZERO; n],
+            opos: vec![V3::ZERO; n],
+            mat: vec![BG; n],
+        };
+        self.aogi = vec![(1.0, V3::ZERO); n];
+        self.lit = vec![V3::ZERO; n];
+        self.hist = vec![V3::ZERO; n];
+        self.hist_next = vec![V3::ZERO; n];
+        self.hdr = vec![V3::ZERO; n];
+        self.out = vec![V3::ZERO; n];
+        self.hist_valid = false;
+    }
+
+    /// Drop temporal history (scene change).
+    pub fn reset(&mut self) {
+        self.hist_valid = false;
+        self.particles.clear();
+        self.emit_acc.clear();
+    }
+
+    pub fn camera(&self, scene: &Scene, fe: &FrameEval) -> (Mat4, Mat4) {
+        let aspect = self.w as f32 / (self.h as f32 * self.pixel_aspect);
+        let proj = Mat4::perspective(scene.camera.fov.to_radians(), aspect, scene.camera.near, scene.camera.far);
+        let view = Mat4::look_at(fe.eye, fe.target, scene.camera.up);
+        (view, proj.mul(&view))
+    }
+
+    pub fn render(&mut self, scene: &Scene, t: f32, dt: f32) {
+        let cfg = &scene.render;
+        let fe = scene.eval(t);
+        let (_, vp) = self.camera(scene, &fe);
+        let (w, h) = (self.w, self.h);
+        let jitter = if cfg.taa {
+            let k = self.frame % 16 + 1;
+            (halton(k, 2) - 0.5, halton(k, 3) - 0.5)
+        } else {
+            (0.0, 0.0)
+        };
+
+        // 1. shadows
+        let t0 = Instant::now();
+        let shadows: Vec<Option<ShadowMap>> = fe
+            .lights
+            .iter()
+            .map(|l| if l.shadow && l.kind != LightKind::Point { Some(build_shadow(scene, &fe, l.dir)) } else { None })
+            .collect();
+        self.times.shadow = ms(t0);
+
+        // 2. raster
+        let t0 = Instant::now();
+        raster_gbuf(&mut self.g, w, h, scene, &fe, &vp, jitter);
+        self.times.raster = ms(t0);
+
+        // 3. AO + GI
+        let t0 = Instant::now();
+        {
+            let g = &self.g;
+            let hist = &self.hist;
+            let hv = self.hist_valid && cfg.gi > 0.0;
+            let frame = self.frame;
+            let radius = cfg.ao_radius;
+            let do_ao = cfg.ao > 0.0;
+            par_rows(&mut self.aogi, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = if do_ao || hv { ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame) } else { (1.0, V3::ZERO) };
+                }
+            });
+        }
+        self.times.ao = ms(t0);
+
+        // 4. lighting
+        let t0 = Instant::now();
+        {
+            let g = &self.g;
+            let aogi = &self.aogi;
+            let frame = self.frame;
+            let fe = &fe;
+            let shadows = &shadows;
+            par_rows(&mut self.lit, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = shade(scene, fe, shadows, g, aogi, y * w + x, frame);
+                }
+            });
+        }
+        self.times.light = ms(t0);
+
+        // 5. TAA
+        let t0 = Instant::now();
+        if cfg.taa {
+            let lit = &self.lit;
+            let hist = &self.hist;
+            let g = &self.g;
+            let hv = self.hist_valid;
+            let pvp = self.prev_vp;
+            par_rows(&mut self.hist_next, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = taa(lit, hist, g, hv, &pvp, w, h, x, y);
+                }
+            });
+            std::mem::swap(&mut self.hist, &mut self.hist_next);
+        } else {
+            self.hist.copy_from_slice(&self.lit);
+        }
+        self.hist_valid = true;
+        self.prev_vp = vp;
+        self.times.taa = ms(t0);
+
+        // 6. particles, bloom, tonemap
+        let t0 = Instant::now();
+        self.hdr.copy_from_slice(&self.hist);
+        self.step_particles(scene, &fe, t, dt);
+        self.draw_particles(scene, &vp);
+        let exposure = cfg.exposure;
+        for c in self.hdr.iter_mut() {
+            *c *= exposure;
+        }
+        if cfg.bloom > 0.0 {
+            bloom(&mut self.hdr, w, h, cfg.bloom, cfg.bloom_threshold);
+        }
+        grade(&self.hdr, &mut self.out, w, h, cfg, self.pixel_aspect, self.frame);
+        self.times.post = ms(t0);
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    fn step_particles(&mut self, scene: &Scene, fe: &FrameEval, t: f32, dt: f32) {
+        if self.emit_acc.len() != scene.particles.len() {
+            self.emit_acc = vec![0.0; scene.particles.len()];
+        }
+        let dt = dt.clamp(0.0, 0.1);
+        for p in self.particles.iter_mut() {
+            let c = &scene.particles[p.cfg];
+            let s = p.seed;
+            let wob = v3(noise1(t * 1.3, s ^ 1), noise1(t * 1.1, s ^ 2) * 0.3, noise1(t * 1.2, s ^ 3)) * 0.08;
+            p.v += (c.gravity + wob) * dt;
+            p.v *= (-c.drag * dt).exp();
+            p.p += p.v * dt;
+            p.age += dt;
+        }
+        self.particles.retain(|p| p.age < p.life);
+        for (ci, c) in scene.particles.iter().enumerate() {
+            self.emit_acc[ci] += c.rate * dt;
+            while self.emit_acc[ci] >= 1.0 {
+                self.emit_acc[ci] -= 1.0;
+                let origin = match &c.emitter {
+                    Emitter::Point(p) => *p,
+                    Emitter::Node(i) => fe.world[*i].point(scene.geos[scene.nodes[*i].geo].center),
+                    Emitter::Box(cen, half) => {
+                        *cen + v3(
+                            (self.rng.next() * 2.0 - 1.0) * half.x,
+                            (self.rng.next() * 2.0 - 1.0) * half.y,
+                            (self.rng.next() * 2.0 - 1.0) * half.z,
+                        )
+                    }
+                };
+                let jit = self.rng.sphere() * c.spread;
+                let vj = self.rng.sphere() * (c.velocity.len() * 0.5);
+                let life = c.life * (0.6 + 0.8 * self.rng.next());
+                let seed = (self.rng.next() * 1e6) as u32;
+                self.particles.push(Particle { p: origin + jit, v: c.velocity + vj, age: 0.0, life, cfg: ci, seed });
+            }
+        }
+    }
+
+    fn draw_particles(&mut self, scene: &Scene, vp: &Mat4) {
+        let (w, h) = (self.w, self.h);
+        for p in &self.particles {
+            let c = &scene.particles[p.cfg];
+            let cl = vp.project(p.p);
+            if cl[3] <= 1e-3 {
+                continue;
+            }
+            let sx = (cl[0] / cl[3] * 0.5 + 0.5) * w as f32;
+            let sy = (0.5 - cl[1] / cl[3] * 0.5) * h as f32;
+            let k = (p.age / p.life).clamp(0.0, 1.0);
+            let fade = (1.0 - k * k) * smoothstep(0.0, 0.1, k);
+            let col = c.c0.lerp(c.c1, k) * fade;
+            let sz = c.size as i64;
+            for dy in 0..sz {
+                for dx in 0..sz {
+                    let (x, y) = (sx as i64 + dx, sy as i64 + dy);
+                    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                        continue;
+                    }
+                    let i = y as usize * w + x as usize;
+                    if self.g.depth[i] + 0.01 < cl[3] {
+                        continue;
+                    }
+                    self.hdr[i] += col;
+                }
+            }
+        }
+    }
+}
+
+fn ms(t: Instant) -> f32 {
+    t.elapsed().as_secs_f32() * 1000.0
+}
+
+// ---------- passes ----------
+
+fn raster_gbuf(g: &mut GBuf, w: usize, h: usize, scene: &Scene, fe: &FrameEval, vp: &Mat4, jit: (f32, f32)) {
+    g.depth.fill(f32::INFINITY);
+    g.mat.fill(BG);
+    let near = scene.camera.near;
+    let mut poly = Vec::with_capacity(4);
+    let (mut wp, mut wn) = (Vec::new(), Vec::new());
+    for (ni, node) in scene.nodes.iter().enumerate() {
+        if !node.visible {
+            continue;
+        }
+        let geo = &scene.geos[node.geo];
+        let m = &fe.world[ni];
+        wp.clear();
+        wn.clear();
+        wp.extend(geo.pos.iter().map(|p| m.point(*p)));
+        wn.extend(geo.nrm.iter().map(|n| m.normal(*n)));
+        let mat = node.material as u16;
+        for t in &geo.tri {
+            let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k] };
+            let tri = [mk(t[0] as usize), mk(t[1] as usize), mk(t[2] as usize)];
+            if tri.iter().all(|v| v.c[3] < near) {
+                continue;
+            }
+            clip_near(tri, near, &mut poly);
+            if poly.len() < 3 {
+                continue;
+            }
+            let scr: Vec<(f32, f32, f32)> = poly
+                .iter()
+                .map(|v| {
+                    let iw = 1.0 / v.c[3];
+                    ((v.c[0] * iw * 0.5 + 0.5) * w as f32 + jit.0, (0.5 - v.c[1] * iw * 0.5) * h as f32 + jit.1, iw)
+                })
+                .collect();
+            for k in 1..poly.len() - 1 {
+                let (a, b, c) = (&poly[0], &poly[k], &poly[k + 1]);
+                raster_tri(w, h, [scr[0], scr[k], scr[k + 1]], |x, y, bc, z| {
+                    let i = y * w + x;
+                    if z < g.depth[i] {
+                        g.depth[i] = z;
+                        g.pos[i] = a.wp * bc[0] + b.wp * bc[1] + c.wp * bc[2];
+                        g.nrm[i] = (a.n * bc[0] + b.n * bc[1] + c.n * bc[2]).norm();
+                        g.opos[i] = a.op * bc[0] + b.op * bc[1] + c.op * bc[2];
+                        g.mat[i] = mat;
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3) -> ShadowMap {
+    // bounding sphere of shadow casters
+    let (mut lo, mut hi) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
+    for (i, n) in scene.nodes.iter().enumerate() {
+        if !n.visible || !n.cast_shadow {
+            continue;
+        }
+        let g = &scene.geos[n.geo];
+        let c = fe.world[i].point(g.center);
+        let r = g.radius * fe.world[i].max_scale();
+        lo = lo.min(c - V3::splat(r));
+        hi = hi.max(c + V3::splat(r));
+    }
+    if lo.x > hi.x {
+        lo = V3::splat(-1.0);
+        hi = V3::splat(1.0);
+    }
+    let c = (lo + hi) * 0.5;
+    let r = ((hi - lo) * 0.5).len().max(0.01);
+    let hint = if dir.y.abs() > 0.95 { v3(0.0, 0.0, 1.0) } else { V3::Y };
+    let view = Mat4::look_at(c - dir * (r * 2.0), c, hint);
+    let proj = Mat4::ortho(-r, r, -r, r, 0.01, r * 4.0);
+    let vp = proj.mul(&view);
+    let s = SHADOW_SIZE;
+    let mut depth = vec![f32::INFINITY; s * s];
+    for (ni, node) in scene.nodes.iter().enumerate() {
+        if !node.visible || !node.cast_shadow {
+            continue;
+        }
+        let geo = &scene.geos[node.geo];
+        let m = &fe.world[ni];
+        let pts: Vec<(f32, f32, f32)> = geo
+            .pos
+            .iter()
+            .map(|p| {
+                let wp = m.point(*p);
+                let cl = vp.project(wp);
+                let d = -view.point(wp).z;
+                ((cl[0] * 0.5 + 0.5) * s as f32, (0.5 - cl[1] * 0.5) * s as f32, d)
+            })
+            .collect();
+        for t in &geo.tri {
+            let (a, b, cc) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
+            raster_tri(s, s, [(a.0, a.1, 1.0), (b.0, b.1, 1.0), (cc.0, cc.1, 1.0)], |x, y, bc, _| {
+                let d = a.2 * bc[0] + b.2 * bc[1] + cc.2 * bc[2];
+                let i = y * s + x;
+                if d < depth[i] {
+                    depth[i] = d;
+                }
+            });
+        }
+    }
+    ShadowMap { view, vp, depth, texel: 2.0 * r / s as f32 }
+}
+
+fn shadow_lookup(sm: &ShadowMap, p: V3, n: V3, rot: f32) -> f32 {
+    let p = p + n * (sm.texel * 1.5);
+    let cl = sm.vp.project(p);
+    let d = -sm.view.point(p).z;
+    let s = SHADOW_SIZE as f32;
+    let (sx, sy) = ((cl[0] * 0.5 + 0.5) * s, (0.5 - cl[1] * 0.5) * s);
+    let bias = sm.texel * 1.5;
+    let (sn, cs) = rot.sin_cos();
+    let mut lit = 0.0;
+    const TAPS: [(f32, f32); 4] = [(0.7, 0.3), (-0.3, 0.7), (-0.7, -0.3), (0.3, -0.7)];
+    for (ox, oy) in TAPS {
+        let (rx, ry) = ((ox * cs - oy * sn) * 1.6, (ox * sn + oy * cs) * 1.6);
+        let (x, y) = ((sx + rx) as i64, (sy + ry) as i64);
+        if x < 0 || y < 0 || x >= SHADOW_SIZE as i64 || y >= SHADOW_SIZE as i64 {
+            lit += 1.0;
+            continue;
+        }
+        if sm.depth[y as usize * SHADOW_SIZE + x as usize] >= d - bias {
+            lit += 1.0;
+        }
+    }
+    lit * 0.25
+}
+
+#[inline]
+fn to_screen(vp: &Mat4, p: V3, w: usize, h: usize) -> Option<(f32, f32, f32)> {
+    let c = vp.project(p);
+    if c[3] <= 1e-4 {
+        return None;
+    }
+    Some(((c[0] / c[3] * 0.5 + 0.5) * w as f32, (0.5 - c[1] / c[3] * 0.5) * h as f32, c[3]))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ao_gi(
+    g: &GBuf,
+    hist: &[V3],
+    gi_on: bool,
+    vp: &Mat4,
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+    radius: f32,
+    frame: u32,
+) -> (f32, V3) {
+    let i = y * w + x;
+    if g.mat[i] == BG {
+        return (1.0, V3::ZERO);
+    }
+    let (p, n) = (g.pos[i], g.nrm[i]);
+    let mut rng = Rng(hash2(i as u32, frame.wrapping_mul(9781)));
+    let mut occ = 0.0;
+    let mut gi = V3::ZERO;
+    for _ in 0..AO_SAMPLES {
+        let d = cosine_dir(n, rng.next(), rng.next());
+        let r3 = rng.next();
+        let len = radius * (0.1 + 0.9 * r3 * r3);
+        let s = p + d * len;
+        let Some((sx, sy, sw)) = to_screen(vp, s, w, h) else { continue };
+        if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+            continue;
+        }
+        let q = sy as usize * w + sx as usize;
+        let zq = g.depth[q];
+        if zq < sw - radius * 0.02 && sw - zq < radius * 2.0 {
+            occ += 1.0;
+            if gi_on && g.mat[q] != BG {
+                let dv = g.pos[q] - p;
+                let dn = dv.norm();
+                let wgt = n.dot(dn).max(0.0) * (-g.nrm[q].dot(dn)).max(0.0);
+                let c = hist[q];
+                let lum = c.luma();
+                let c = if lum > 8.0 { c * (8.0 / lum) } else { c };
+                gi += c * wgt;
+            }
+        }
+    }
+    (1.0 - occ / AO_SAMPLES as f32, gi * (2.0 / AO_SAMPLES as f32))
+}
+
+struct Surf {
+    base: V3,
+    metal: f32,
+    rough: f32,
+    emit: V3,
+}
+
+fn surface(m: &Material, op: V3) -> Surf {
+    let mut s = Surf { base: m.base, metal: m.metallic, rough: m.roughness, emit: V3::ZERO };
+    let comp = |a: usize| [op.x, op.y, op.z][a];
+    match &m.pattern {
+        Pattern::None => {}
+        Pattern::Checker(sc) => {
+            let k = (op.x / sc).floor() as i64 + (op.y / sc).floor() as i64 + (op.z / sc).floor() as i64;
+            if k & 1 == 1 {
+                s.base *= 0.35;
+            }
+        }
+        Pattern::Stripes { scale, axis } => {
+            if (comp(*axis) / scale * 2.0 * PI).sin() > 0.0 {
+                s.base *= 0.5;
+            }
+        }
+        Pattern::Noise { scale, amount } => {
+            let n = noise3(op / *scale) * 2.0 - 1.0;
+            s.base *= (1.0 + amount * n).max(0.0);
+        }
+        Pattern::Diamonds { scale, color2 } => {
+            let u = op.y / scale;
+            let v = op.z.atan2(op.x) * (op.x * op.x + op.z * op.z).sqrt() / scale;
+            let (fu, fv) = (u - u.floor(), v - v.floor());
+            let dd = (fu - 0.5).abs() + (fv - 0.5).abs();
+            let k = 1.0 - smoothstep(0.26, 0.34, dd);
+            s.base = s.base.lerp(*color2, k);
+            s.rough *= 1.0 - 0.4 * k;
+        }
+        Pattern::WaveLine { axis, freq, amp, width, color2, offset } => {
+            let a = comp(*axis);
+            let other = if *axis == 1 { op.x } else { op.y };
+            let ph = a * freq * 2.0 * PI;
+            let y0 = offset + amp * (ph.sin() + 0.35 * (ph * 2.3 + 1.0).sin());
+            let dist = (other - y0).abs();
+            let line = 1.0 - smoothstep(width * 0.5, *width, dist);
+            let zone = if other < y0 { 0.18 } else { 0.0 };
+            let k = line.max(zone);
+            s.base = s.base.lerp(*color2, k);
+            s.metal += (0.1 - s.metal) * k;
+            s.rough += (0.45 - s.rough) * k;
+        }
+    }
+    s
+}
+
+#[inline]
+fn fresnel(f0: V3, c: f32) -> V3 {
+    let k = (1.0 - c).clamp(0.0, 1.0).powi(5);
+    f0 + (V3::ONE - f0) * k
+}
+
+/// GGX specular * NdotL.
+#[inline]
+fn ggx(n: V3, v: V3, l: V3, rough: f32, f0: V3) -> V3 {
+    let nl = n.dot(l);
+    if nl <= 0.0 {
+        return V3::ZERO;
+    }
+    let hv = (v + l).norm();
+    let nv = n.dot(v).max(1e-4);
+    let nh = n.dot(hv).max(0.0);
+    let vh = v.dot(hv).max(0.0);
+    let a = rough * rough;
+    let a2 = a * a;
+    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * dd * dd);
+    let k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    let gg = nl / (nl * (1.0 - k) + k) * nv / (nv * (1.0 - k) + k);
+    fresnel(f0, vh) * (d * gg / (4.0 * nl * nv)) * nl
+}
+
+fn shade(
+    scene: &Scene,
+    fe: &FrameEval,
+    shadows: &[Option<ShadowMap>],
+    g: &GBuf,
+    aogi: &[(f32, V3)],
+    i: usize,
+    frame: u32,
+) -> V3 {
+    let env = &scene.env;
+    let cfg = &scene.render;
+    if g.mat[i] == BG {
+        return env.background;
+    }
+    let m = &scene.materials[g.mat[i] as usize];
+    let p = g.pos[i];
+    let v = (fe.eye - p).norm();
+    let mut n = g.nrm[i];
+    if n.dot(v) < 0.0 {
+        n = -n;
+    }
+    let s = surface(m, g.opos[i]);
+    let diff_c = s.base * (1.0 - s.metal);
+    let f0 = V3::splat(0.04).lerp(s.base, s.metal);
+    let rough = s.rough.max(0.03);
+    let rot = u01(hash2(i as u32, frame)) * 2.0 * PI;
+    let nv = n.dot(v).max(1e-4);
+    let refl = (-v).reflect(n);
+
+    let mut col = V3::ZERO;
+    for (li, l) in fe.lights.iter().enumerate() {
+        let sh = || match &shadows[li] {
+            Some(sm) => shadow_lookup(sm, p, n, rot),
+            None => 1.0,
+        };
+        match l.kind {
+            LightKind::Directional => {
+                let ldir = -l.dir;
+                let nl = n.dot(ldir);
+                if nl <= 0.0 {
+                    continue;
+                }
+                let k = sh();
+                col += (diff_c * (nl / PI) + ggx(n, v, ldir, rough, f0)) * l.radiance * k;
+            }
+            LightKind::Point | LightKind::Spot => {
+                let d = l.pos - p;
+                let d2 = d.dot(d);
+                let dist = d2.sqrt();
+                let ldir = d / dist.max(1e-6);
+                let nl = n.dot(ldir);
+                if nl <= 0.0 {
+                    continue;
+                }
+                let win = (1.0 - (dist / l.range).powi(4)).clamp(0.0, 1.0).powi(2);
+                let mut att = win / (d2 + l.soft * l.soft + 1e-4);
+                if l.kind == LightKind::Spot {
+                    att *= smoothstep(l.cos_cone, l.cos_cone + 0.05, (-ldir).dot(l.dir));
+                    att *= sh();
+                }
+                col += (diff_c * (nl / PI) + ggx(n, v, ldir, rough, f0)) * l.radiance * att;
+            }
+            LightKind::Softbox => {
+                let ld = (l.pos - p).norm();
+                let nl = n.dot(ld);
+                let k = sh();
+                if nl > 0.0 {
+                    col += diff_c * (nl / PI) * l.radiance * k;
+                }
+                // representative point on the rectangle
+                let denom = refl.dot(l.dir);
+                let x = if denom < -1e-4 {
+                    let t = (l.pos - p).dot(l.dir) / denom;
+                    if t > 0.0 {
+                        p + refl * t
+                    } else {
+                        l.pos
+                    }
+                } else {
+                    l.pos
+                };
+                let loc = x - l.pos;
+                let q = l.pos
+                    + l.right * loc.dot(l.right).clamp(-l.half.0, l.half.0)
+                    + l.up * loc.dot(l.up).clamp(-l.half.1, l.half.1);
+                let lq = q - p;
+                let dist = lq.len().max(1e-4);
+                let ls = lq / dist;
+                if n.dot(ls) <= 0.0 {
+                    continue;
+                }
+                // lobe width vs angular size of the strip's short side
+                let a = rough * rough;
+                let rho = l.half.0.min(l.half.1) / dist;
+                let ang = refl.dot(ls).clamp(-1.0, 1.0).acos();
+                let lobe = (a * 1.2).max(0.004);
+                let cover = (rho / lobe).min(1.0);
+                let hv = (v + ls).norm();
+                let f = fresnel(f0, v.dot(hv).max(0.0));
+                let spec = f * ((-(ang * ang) / (2.0 * lobe * lobe)).exp() * cover);
+                // rough surfaces: fall back to GGX for the broad part
+                let broad = ggx(n, v, ls, rough.max(0.2), f0) * (rough * rough);
+                col += (spec + broad) * l.radiance * k;
+            }
+        }
+    }
+
+    let (ao, gi) = aogi[i];
+    let ao_k = 1.0 - cfg.ao * (1.0 - ao);
+    let fr = f0 + (V3::splat((1.0 - rough).max(f0.max_c())) - f0) * (1.0 - nv).powi(5);
+    col += diff_c * env.sky(n) * ao_k;
+    col += fr * env.sky(refl) * ao_k;
+    col += diff_c * gi * cfg.gi;
+    col += m.emissive * fe.strength[g.mat[i] as usize] + s.emit;
+
+    if env.fog_density > 0.0 {
+        let d = (p - fe.eye).len();
+        let f = 1.0 - (-env.fog_density * d * d).exp();
+        col = col.lerp(env.fog, f);
+    }
+    col
+}
+
+#[inline]
+fn ycocg(c: V3) -> V3 {
+    v3(c.x * 0.25 + c.y * 0.5 + c.z * 0.25, c.x * 0.5 - c.z * 0.5, -c.x * 0.25 + c.y * 0.5 - c.z * 0.25)
+}
+#[inline]
+fn rgb(c: V3) -> V3 {
+    let (y, co, cg) = (c.x, c.y, c.z);
+    v3(y + co - cg, y + cg, y - co - cg)
+}
+
+fn sample_bilinear(buf: &[V3], w: usize, h: usize, x: f32, y: f32) -> V3 {
+    let x = (x - 0.5).clamp(0.0, (w - 1) as f32);
+    let y = (y - 0.5).clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let a = buf[y0 * w + x0].lerp(buf[y0 * w + x1], fx);
+    let b = buf[y1 * w + x0].lerp(buf[y1 * w + x1], fx);
+    a.lerp(b, fy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usize, x: usize, y: usize) -> V3 {
+    let i = y * w + x;
+    // tonemap-ish weighting keeps bright pixels from dominating the clamp box
+    let cur = lit[i];
+    if !hv {
+        return cur;
+    }
+    let (mut mn, mut mx) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
+    for dy in -1i64..=1 {
+        for dx in -1i64..=1 {
+            let (xx, yy) = ((x as i64 + dx).clamp(0, w as i64 - 1), (y as i64 + dy).clamp(0, h as i64 - 1));
+            let c = ycocg(lit[yy as usize * w + xx as usize]);
+            mn = mn.min(c);
+            mx = mx.max(c);
+        }
+    }
+    let (px, py) = if g.mat[i] == BG {
+        (x as f32 + 0.5, y as f32 + 0.5)
+    } else {
+        match to_screen(pvp, g.pos[i], w, h) {
+            Some((sx, sy, _)) => (sx, sy),
+            None => return cur,
+        }
+    };
+    if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
+        return cur;
+    }
+    let hc = ycocg(sample_bilinear(hist, w, h, px, py));
+    // widen the box a little so converged noise-free history is not over-clamped
+    let pad = (mx - mn) * 0.15;
+    let hc = hc.max(mn - pad).min(mx + pad);
+    rgb(hc).lerp(cur, 0.1).max(V3::ZERO)
+}
+
+fn downsample(src: &[V3], w: usize, h: usize) -> (Vec<V3>, usize, usize) {
+    let (w2, h2) = (w.div_ceil(2).max(1), h.div_ceil(2).max(1));
+    let mut out = vec![V3::ZERO; w2 * h2];
+    for y in 0..h2 {
+        for x in 0..w2 {
+            let mut s = V3::ZERO;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (xx, yy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                s += src[yy * w + xx];
+            }
+            out[y * w2 + x] = s * 0.25;
+        }
+    }
+    (out, w2, h2)
+}
+
+fn blur3(buf: &mut [V3], w: usize, h: usize) {
+    let src = buf.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = V3::ZERO;
+            let mut wt = 0.0;
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (xx, yy) = (x as i64 + dx, y as i64 + dy);
+                    if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 {
+                        continue;
+                    }
+                    let k = [1.0, 2.0, 1.0][(dx + 1) as usize] * [1.0, 2.0, 1.0][(dy + 1) as usize];
+                    s += src[yy as usize * w + xx as usize] * k;
+                    wt += k;
+                }
+            }
+            buf[y * w + x] = s / wt;
+        }
+    }
+}
+
+fn bloom(hdr: &mut [V3], w: usize, h: usize, strength: f32, threshold: f32) {
+    let bright: Vec<V3> = hdr
+        .iter()
+        .map(|c| {
+            let l = c.max_c();
+            let k = ((l - threshold) / (l + 1e-4)).max(0.0);
+            *c * k
+        })
+        .collect();
+    let mut levels = Vec::new();
+    let (mut cur, mut cw, mut ch) = (bright, w, h);
+    for _ in 0..4 {
+        let (mut d, dw, dh) = downsample(&cur, cw, ch);
+        blur3(&mut d, dw, dh);
+        levels.push((d.clone(), dw, dh));
+        cur = d;
+        cw = dw;
+        ch = dh;
+        if cw <= 2 || ch <= 2 {
+            break;
+        }
+    }
+    // accumulate all levels at full resolution
+    let k = strength / levels.len() as f32 * 2.0;
+    let levels = &levels;
+    par_rows(hdr, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut s = V3::ZERO;
+            for (buf, lw, lh) in levels {
+                let fx = (x as f32 + 0.5) * *lw as f32 / w as f32;
+                let fy = (y as f32 + 0.5) * *lh as f32 / h as f32;
+                s += sample_bilinear(buf, *lw, *lh, fx, fy);
+            }
+            *o += s * k;
+        }
+    });
+}
+
+fn agx(c: V3) -> V3 {
+    let c = c.max(V3::splat(1e-10));
+    let v = v3(
+        0.842479 * c.x + 0.0784336 * c.y + 0.0792237 * c.z,
+        0.0423282 * c.x + 0.878469 * c.y + 0.0791661 * c.z,
+        0.0423757 * c.x + 0.0784336 * c.y + 0.879143 * c.z,
+    );
+    let (lo, hi) = (-12.47393f32, 4.026069f32);
+    let curve = |x: f32| {
+        let x = ((x.max(1e-10).log2()).clamp(lo, hi) - lo) / (hi - lo);
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+    };
+    let v = v.map(curve);
+    v3(
+        1.19688 * v.x - 0.0980209 * v.y - 0.0990297 * v.z,
+        -0.0528969 * v.x + 1.1519 * v.y - 0.0989612 * v.z,
+        -0.0529716 * v.x - 0.0980435 * v.y + 1.15107 * v.z,
+    )
+    .clamp01()
+}
+
+fn aces(c: V3) -> V3 {
+    c.map(|x| {
+        let x = x * 0.6;
+        ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+    })
+}
+
+fn grade(hdr: &[V3], out: &mut [V3], w: usize, h: usize, cfg: &RenderCfg, pa: f32, frame: u32) {
+    let aspect = w as f32 / (h as f32 * pa);
+    par_rows(out, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let mut d = tone(hdr[i], cfg);
+            if cfg.vignette > 0.0 {
+                let u = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * aspect.min(2.0) / aspect.max(1.0);
+                let v = ((y as f32 + 0.5) / h as f32 - 0.5) * 2.0;
+                let r2 = (u * u + v * v) * 0.5;
+                d *= 1.0 - cfg.vignette * smoothstep(0.1, 1.0, r2);
+            }
+            if cfg.grain > 0.0 {
+                d += V3::splat((u01(hash2(i as u32, frame)) - 0.5) * cfg.grain);
+            }
+            *o = d.clamp01();
+        }
+    });
+}
+
+/// Tonemap + grade (no vignette/grain): HDR linear -> display [0,1].
+pub fn tone(c: V3, cfg: &RenderCfg) -> V3 {
+    let mut d = match cfg.tonemap {
+        Tonemap::Agx => agx(c),
+        Tonemap::Aces => aces(c).map(linear_to_srgb),
+        Tonemap::None => c.map(linear_to_srgb),
+    };
+    d = d.map(|x| (x - 0.4) * cfg.contrast + 0.4);
+    let l = d.luma();
+    d = V3::splat(l).lerp(d, cfg.saturation);
+    d.map(|x| cfg.lift + x * (cfg.gain - cfg.lift)).clamp01()
+}
+
+/// The background colour as it appears on screen.
+pub fn background_display(scene: &Scene) -> V3 {
+    tone(scene.env.background * scene.render.exposure, &scene.render)
+}

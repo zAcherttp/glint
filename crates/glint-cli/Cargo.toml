@@ -1,0 +1,15 @@
+[package]
+name = "glint-cli"
+description = "glint: terminal screensavers powered by glintfx."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "glint"
+path = "src/main.rs"
+
+[dependencies]
+glintfx = { path = "../glint", version = "0.1.0" }

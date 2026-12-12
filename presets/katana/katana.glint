@@ -1,0 +1,145 @@
+# Katana: dark studio, red glowing collar, halftone.
+# Units: 1 = 1 metre. Sword built from builders, no model file needed.
+
+[preset]
+name        = "katana"
+author      = "glint"
+description = "Steel on black. Red collar glow, drifting embers."
+version     = 1
+
+[render]
+mode            = half            # try --mode halftone or braille
+levels          = 6               # brightness dither steps: the print texture
+color           = truecolor
+fps             = 30
+scale           = auto
+exposure        = 1.0
+tonemap         = agx
+bloom           = 0.18
+bloom_threshold = 2.0
+ao              = 0.8
+ao_radius       = 0.05
+gi              = 0.5
+taa             = on
+dither          = halftone
+halftone_angle  = 45
+halftone_cell   = 4
+contrast        = 1.15
+saturation      = 1.1
+vignette        = 0.35
+grain           = 0
+
+[environment]
+background  = #0b0c0d
+sky_top     = #1a1d22
+sky_horizon = #0b0c0d
+ground      = #050505
+ambient     = 1.5
+fog         = #0b0c0d
+fog_density = 0.0
+
+[camera]
+fov    = 30
+eye    = 0 0 1.05
+target = 0 0 0
+
+# ---------- materials ----------
+
+[material steel]
+base      = #c8ccd2
+metallic  = 1.0
+roughness = 0.16
+pattern   = wave_line(x, 9, 0.004, 0.0025, #ffffff, -0.006)   # hamon
+
+[material habaki]
+base              = #6a0008
+metallic          = 0.6
+roughness         = 0.3
+emissive          = #ff1a2a
+emissive_strength = 1.6
+emissive_strength.anim = pulse(0.2, 0.15)
+
+[material iron]
+base      = #1b1c1e
+metallic  = 0.9
+roughness = 0.6
+
+[material wrap]
+base      = #121314
+metallic  = 0.0
+roughness = 0.8
+pattern   = diamonds(0.03, #4a4c52)
+
+# ---------- sword (local x axis = blade length, tip at -x) ----------
+
+[mesh sword]
+geometry      = box(0.001, 0.001, 0.001)     # pivot only
+visible       = off
+position      = 0.12 0.05 0
+rotation      = 0 0 32
+rotation.anim = sine(0.05, 8 0 0)            # roll: streak slides along the blade
+position.anim = drift(0.02, 0.02)
+
+[mesh blade]
+parent   = sword
+geometry = sweep([0 0.015, 0.0035 0.005, 0.0016 -0.011, 0 -0.016, -0.0016 -0.011, -0.0035 0.005], arc(0.72, 0.018), 0, 0.09)
+material = steel
+position = -0.40 0 0
+
+[mesh habaki]
+parent   = sword
+geometry = box(0.035, 0.036, 0.012)
+material = habaki
+position = -0.0225 0 0
+
+[mesh tsuba]
+parent   = sword
+geometry = cylinder(0.042, 0.007, 40)
+material = iron
+position = 0.0 0 0
+rotation = 0 0 90
+
+[mesh tsuka]
+parent   = sword
+geometry = capsule(0.016, 0.24, 20)
+material = wrap
+position = 0.14 0 0
+rotation = 0 0 90
+
+# ---------- lights ----------
+
+[light key]
+type      = softbox
+position  = 0.27 -0.53 0.82
+target    = -0.03 -0.04 0
+axis      = 0.85 0.53 0                     # strip runs along the blade
+size      = 0.8 0.06
+color     = #f2f4ff
+intensity = 5
+shadow    = on
+
+[light fill]
+type      = directional
+direction = 0.2 -1 -0.3
+color     = #e8ecf5
+intensity = 0.25
+
+[light rim]
+type      = directional
+direction = 0.6 -0.2 1
+color     = #cfd8ff
+intensity = 0.35
+
+# ---------- particles ----------
+
+[particles embers]
+emitter     = habaki
+rate        = 3
+life        = 1.5
+velocity    = 0 0.12 0
+spread      = 0.03
+gravity     = 0 0.02 0
+drag        = 0.6
+size        = 1
+color_start = #ff2a2a * 4
+color_end   = #200000

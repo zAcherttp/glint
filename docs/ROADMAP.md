@@ -1,0 +1,57 @@
+# Roadmap
+
+The Rust workspace is the **reference implementation**. When the Blood compiler ships, the engine moves to Blood;
+the golden images in `tests/golden/` are the conformance suite the port must match.
+
+Status key: done, next, later.
+
+## v0.1 — prototype (done)
+- CPU raster G-buffer, near-plane clipping, TAA jitter
+- GGX + Lambert, directional / point / spot / softbox lights, emissive proxy lights
+- Shadow maps with rotated PCF, SSAO, one-bounce SSGI from the previous frame
+- TAA with reprojection + YCoCg clamp, particles, bloom, AgX / ACES, grade, vignette
+- Glyph modes: half-block (+ brightness dither `levels`), braille, halftone, ASCII; truecolor / 256 / 16
+- Diff presenter with synchronized output, dynamic resolution
+- `.glint` preset format, builders (box, sphere, torus, cylinder, cone, plane, capsule, lathe, extrude, sweep), OBJ
+- CLI: run, list, new, snap, bench; presets `katana`, `orbs`
+
+## v0.2 — repo + engine as a library (done in this pass)
+- Workspace: `glintfx` (engine lib) + `glint-cli` (binary `glint`)
+- Builder API + `Saver` trait for code-driven screensavers, `examples/ring.rs`
+- Hot reload: edit a `.glint` file, the running screensaver updates within 0.5 s; parse errors shown on screen
+- Golden-image tests (port conformance), clippy clean, CI
+
+## v0.3 — "astonishing" pass (next)
+Look
+- [ ] Katana detail: visible ito wrap diamonds, tsuba rim catch light, hamon glint as the blade rolls
+- [ ] Contact shadows / screen-space shadows for thin parts
+- [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe
+- [ ] Depth of field (cheap gather blur by CoC) for the macro look
+- [ ] Temporal stability: variance clipping, history confidence, motion-aware blend
+- [ ] Quadrant (2x2) mode with 2-colour fit per cell: sharper edges than half-block
+- [ ] Per-preset palette / colour-grade LUT (3 values: shadows, mids, highlights)
+
+Content
+- [ ] 5 more presets: `lava` (metaball lamp), `koi` (pond, caustics), `neon` (rainy street, reflections),
+      `monolith` (fog, god rays), `clock` (mechanical gears)
+- [ ] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
+- [ ] GLB loader (meshes, PBR factors), then textures (PNG inflate)
+
+Engine
+- [ ] SIMD rasteriser (8-wide edge functions), tile binning
+- [ ] Persistent worker pool (no per-pass thread spawn)
+- [ ] Frame budget governor per stage (drop AO samples before resolution)
+- [ ] Idle mode: when the image is converged and static, drop to 2 fps and send nothing
+
+## v0.4 — real screensaver
+- [ ] Idle detection (start after N minutes of no input) via `glint daemon`
+- [ ] Windows `.scr` wrapper, macOS / Linux launch helpers, tmux `lock-command`
+- [ ] Preset gallery page (WASM build renders the same frames into a `<pre>`)
+- [ ] `glint record` to asciicast / GIF for sharing presets
+
+## v1.0 — Blood port
+- [ ] Port module by module (math, glintfile, geo, scene, render, glyph, present), pure code first
+- [ ] Platform layer: terminal size, raw mode, key input, time (the only OS-touching code)
+- [ ] Match `tests/golden/*.ppm` within tolerance, then benchmark against Rust
+- [ ] Effect-typed plugin API: a third-party preset/plugin cannot touch Fs or Net
+- [ ] Freeze `.glint` format v1

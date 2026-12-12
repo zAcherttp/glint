@@ -1,0 +1,4 @@
+/target
+/shots
+*.actual.ppm
+.DS_Store

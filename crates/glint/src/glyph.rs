@@ -1,0 +1,309 @@
+//! Display pixels -> terminal cells (glyph + fg + bg).
+
+use crate::math::{smoothstep, V3};
+use crate::scene::{ColorDepth, Dither, Mode, RenderCfg};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub ch: char,
+    pub fg: [u8; 3],
+    pub bg: [u8; 3],
+}
+
+impl Cell {
+    pub const BLANK: Cell = Cell { ch: ' ', fg: [0; 3], bg: [0; 3] };
+    /// Whether the fg colour is visible for this glyph.
+    pub fn uses_fg(&self) -> bool {
+        self.ch != ' ' && self.ch != '\u{2800}'
+    }
+}
+
+/// Pixels per cell (x, y) and pixel aspect (h/w) for a mode.
+pub fn cell_pixels(mode: Mode) -> (usize, usize, f32) {
+    match mode {
+        Mode::Half => (1, 2, 1.0),
+        Mode::Quad => (2, 2, 2.0),
+        Mode::Braille | Mode::Halftone => (2, 4, 1.0),
+        Mode::Ascii => (1, 1, 2.0),
+    }
+}
+
+const BAYER4: [[f32; 4]; 4] =
+    [[0.0, 8.0, 2.0, 10.0], [12.0, 4.0, 14.0, 6.0], [3.0, 11.0, 1.0, 9.0], [15.0, 7.0, 13.0, 5.0]];
+
+#[inline]
+fn bayer(x: usize, y: usize) -> f32 {
+    (BAYER4[y & 3][x & 3] + 0.5) / 16.0
+}
+
+/// Clustered-dot halftone threshold at dot coordinates, rotated screen.
+#[inline]
+fn halftone(x: usize, y: usize, angle: f32, cell: f32) -> f32 {
+    let (s, c) = angle.to_radians().sin_cos();
+    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+    let u = (fx * c - fy * s) / cell;
+    let v = (fx * s + fy * c) / cell;
+    let (du, dv) = (u - u.floor() - 0.5, v - v.floor() - 0.5);
+    // distance from cell centre, normalised so the corner (0.707) maps to ~1
+    ((du * du + dv * dv).sqrt() / std::f32::consts::FRAC_1_SQRT_2).clamp(0.0, 1.0) * 0.96 + 0.02
+}
+
+const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+const ANSI16: [[u8; 3]; 16] = [
+    [0, 0, 0],
+    [205, 49, 49],
+    [13, 188, 121],
+    [229, 229, 16],
+    [36, 114, 200],
+    [188, 63, 188],
+    [17, 168, 205],
+    [229, 229, 229],
+    [102, 102, 102],
+    [241, 76, 76],
+    [35, 209, 139],
+    [245, 245, 67],
+    [59, 142, 234],
+    [214, 112, 214],
+    [41, 184, 219],
+    [255, 255, 255],
+];
+
+fn d2(a: [u8; 3], b: [u8; 3]) -> i32 {
+    let (r, g, bb) = (a[0] as i32 - b[0] as i32, a[1] as i32 - b[1] as i32, a[2] as i32 - b[2] as i32);
+    2 * r * r + 4 * g * g + 3 * bb * bb
+}
+
+pub fn index256(c: [u8; 3]) -> u8 {
+    let near = |v: u8| -> usize {
+        CUBE.iter().enumerate().min_by_key(|(_, &l)| (l as i32 - v as i32).abs()).map(|(i, _)| i).unwrap()
+    };
+    let (r, g, b) = (near(c[0]), near(c[1]), near(c[2]));
+    let cube = [CUBE[r], CUBE[g], CUBE[b]];
+    let avg = (c[0] as u32 + c[1] as u32 + c[2] as u32) / 3;
+    let gi = (((avg as i32 - 8) / 10).clamp(0, 23)) as u8;
+    let gv = 8 + 10 * gi;
+    if d2(c, [gv, gv, gv]) < d2(c, cube) {
+        232 + gi
+    } else {
+        16 + 36 * r as u8 + 6 * g as u8 + b as u8
+    }
+}
+
+pub fn color256(i: u8) -> [u8; 3] {
+    if i >= 232 {
+        let g = 8 + 10 * (i - 232);
+        [g, g, g]
+    } else {
+        let k = i - 16;
+        [CUBE[(k / 36) as usize], CUBE[((k / 6) % 6) as usize], CUBE[(k % 6) as usize]]
+    }
+}
+
+pub fn index16(c: [u8; 3]) -> u8 {
+    (0..16).min_by_key(|&i| d2(c, ANSI16[i])).unwrap() as u8
+}
+
+pub fn color16(i: u8) -> [u8; 3] {
+    ANSI16[i as usize]
+}
+
+/// Quantise to the colour depth; returns the actual displayed colour.
+fn quant(c: V3, depth: ColorDepth, dither: f32) -> [u8; 3] {
+    let spread = match depth {
+        ColorDepth::True => 1.0,
+        ColorDepth::C256 => 40.0,
+        ColorDepth::C16 => 60.0,
+    };
+    let f = |x: f32| ((x * 255.0 + (dither - 0.5) * spread).round()).clamp(0.0, 255.0) as u8;
+    let c8 = [f(c.x), f(c.y), f(c.z)];
+    match depth {
+        ColorDepth::True => c8,
+        ColorDepth::C256 => color256(index256(c8)),
+        ColorDepth::C16 => color16(index16(c8)),
+    }
+}
+
+pub struct Glypher {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Glypher {
+    /// `src` is the display buffer at (sw, sh); it is resampled to the mode's pixel grid.
+    #[allow(clippy::needless_range_loop)]
+    pub fn build(&self, src: &[V3], sw: usize, sh: usize, cfg: &RenderCfg, bg: V3, out: &mut Vec<Cell>) {
+        let (px, py, _) = cell_pixels(cfg.mode);
+        let (gw, gh) = (self.cols * px, self.rows * py);
+        let sample = |x: usize, y: usize| -> V3 {
+            if sw == gw && sh == gh {
+                return src[y * sw + x];
+            }
+            let fx = ((x as f32 + 0.5) * sw as f32 / gw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+            let fy = ((y as f32 + 0.5) * sh as f32 / gh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+            let (x0, y0) = (fx as usize, fy as usize);
+            let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+            let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+            let a = src[y0 * sw + x0].lerp(src[y0 * sw + x1], tx);
+            let b = src[y1 * sw + x0].lerp(src[y1 * sw + x1], tx);
+            a.lerp(b, ty)
+        };
+        let depth = cfg.color;
+        let bg8 = quant(bg, depth, 0.5);
+        out.clear();
+        out.reserve(self.cols * self.rows);
+        for cy in 0..self.rows {
+            for cx in 0..self.cols {
+                let cell = match cfg.mode {
+                    Mode::Half => {
+                        let (t, b) = (sample(cx, cy * 2), sample(cx, cy * 2 + 1));
+                        let (dt, db) = (bayer(cx, cy * 2), bayer(cx, cy * 2 + 1));
+                        let (t, b) = (posterize(t, bg, cfg.levels, dt), posterize(b, bg, cfg.levels, db));
+                        let tq = quant(t, depth, dt);
+                        let bq = quant(b, depth, db);
+                        if tq == bq {
+                            Cell { ch: ' ', fg: tq, bg: bq }
+                        } else {
+                            Cell { ch: '\u{2580}', fg: tq, bg: bq }
+                        }
+                    }
+                    Mode::Quad => {
+                        let mut px = [V3::ZERO; 4];
+                        for (k, p) in px.iter_mut().enumerate() {
+                            let (x, y) = (cx * 2 + (k & 1), cy * 2 + (k >> 1));
+                            *p = posterize(sample(x, y), bg, cfg.levels, bayer(x, y));
+                        }
+                        let (mask, fg, bgc) = fit_quad(&px);
+                        let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
+                        if mask == 0 || fq == bq {
+                            Cell { ch: ' ', fg: bq, bg: bq }
+                        } else {
+                            Cell { ch: QUAD[mask as usize], fg: fq, bg: bq }
+                        }
+                    }
+                    Mode::Braille | Mode::Halftone => {
+                        // braille dot bit layout: (col, row) -> bit
+                        const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+                        let mut bits = 0u8;
+                        let mut on_sum = V3::ZERO;
+                        let mut n_on = 0.0;
+                        let mut all = 0.0;
+                        let bgl = bg.luma();
+                        for dy in 0..4 {
+                            for dx in 0..2 {
+                                let (x, y) = (cx * 2 + dx, cy * 4 + dy);
+                                let c = sample(x, y);
+                                // brightness above the background drives dot coverage
+                                let l = ((c.luma() - bgl) / (1.0 - bgl)).clamp(0.0, 1.0);
+                                all += l;
+                                let thr = match (cfg.mode, cfg.dither) {
+                                    (Mode::Halftone, _) | (_, Dither::Halftone) => {
+                                        halftone(x, y, cfg.halftone_angle, cfg.halftone_cell)
+                                    }
+                                    (_, Dither::Bayer) => bayer(x, y),
+                                    (_, Dither::None) => 0.5,
+                                };
+                                // gamma lift so dark midtones still get some dots
+                                if l.powf(0.75) > thr {
+                                    bits |= BITS[dy][dx];
+                                    on_sum += c;
+                                    n_on += 1.0;
+                                }
+                            }
+                        }
+                        if bits == 0 {
+                            Cell { ch: ' ', fg: bg8, bg: bg8 }
+                        } else {
+                            let mean = on_sum / n_on;
+                            // dots are small: brighten so coverage * brightness ~ source brightness
+                            let target = (all / 8.0) / (n_on / 8.0);
+                            let ml = mean.luma().max(1e-4);
+                            let gain = (target.max(ml) / ml).min(1.0 / mean.max_c().max(1e-4)).max(1.0);
+                            let fg = quant(mean * gain.min(2.5), depth, 0.5);
+                            Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg, bg: bg8 }
+                        }
+                    }
+                    Mode::Ascii => {
+                        const RAMP: &[u8] = b" .,:;i1tfLCG08@";
+                        let c = sample(cx, cy);
+                        let l = ((c.luma() - bg.luma()) / (1.0 - bg.luma())).clamp(0.0, 1.0);
+                        let k = ((l.powf(0.8) + (bayer(cx, cy) - 0.5) / RAMP.len() as f32) * (RAMP.len() - 1) as f32)
+                            .round()
+                            .clamp(0.0, (RAMP.len() - 1) as f32) as usize;
+                        if k == 0 {
+                            Cell { ch: ' ', fg: bg8, bg: bg8 }
+                        } else {
+                            let ml = c.max_c().max(1e-4);
+                            let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, l).max(0.4), depth, 0.5);
+                            Cell { ch: RAMP[k] as char, fg, bg: bg8 }
+                        }
+                    }
+                };
+                out.push(cell);
+            }
+        }
+    }
+}
+
+/// Ordered-dither posterize to `levels` steps per channel (0 or 1 = off). Gives the print-dither texture.
+fn posterize(c: V3, bg: V3, levels: f32, d: f32) -> V3 {
+    if levels < 2.0 {
+        return c;
+    }
+    // dither brightness above the background only: flat backdrop stays flat, no coloured noise
+    let v = (c - bg).max(V3::ZERO);
+    let m = v.max_c();
+    if m <= 1e-5 {
+        return c;
+    }
+    let n = levels - 1.0;
+    let q = ((m * n + d - 0.5).round() / n).clamp(0.0, 1.0);
+    let out = if q <= m { v * (q / m) } else { v + V3::splat(q - m) * 0.5 + v * ((q - m) * 0.5 / m) };
+    bg + out
+}
+
+/// Quadrant glyphs by mask: bit0 top-left, bit1 top-right, bit2 bottom-left, bit3 bottom-right.
+pub const QUAD: [char; 16] = [' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█'];
+
+/// Best two-colour split of 4 pixels (order TL, TR, BL, BR). Returns (mask, fg, bg).
+fn fit_quad(px: &[V3; 4]) -> (u8, V3, V3) {
+    let mean = (px[0] + px[1] + px[2] + px[3]) * 0.25;
+    let mut best = (0u8, mean, mean, f32::MAX);
+    // masks 1..=7 cover every split once (the rest are complements: same split, colours swapped)
+    for mask in 1u8..=7 {
+        let (mut a, mut na, mut b, mut nb) = (V3::ZERO, 0.0, V3::ZERO, 0.0);
+        for (k, p) in px.iter().enumerate() {
+            if mask & (1 << k) != 0 {
+                a += *p;
+                na += 1.0;
+            } else {
+                b += *p;
+                nb += 1.0;
+            }
+        }
+        let (a, b) = (a / na, b / nb);
+        let err: f32 = px
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let d = *p - if mask & (1 << k) != 0 { a } else { b };
+                d.dot(d)
+            })
+            .sum();
+        if err < best.3 {
+            best = (mask, a, b, err);
+        }
+    }
+    // a flat cell is cheaper to send as a space
+    let flat: f32 = px.iter().map(|p| (*p - mean).dot(*p - mean)).sum();
+    if flat < 1e-4 || best.3 >= flat * 0.98 {
+        return (0, mean, mean);
+    }
+    // keep the darker colour as background so most cells share the backdrop
+    let (mask, a, b) = (best.0, best.1, best.2);
+    if a.luma() >= b.luma() {
+        (mask, a, b)
+    } else {
+        (!mask & 0x0f, b, a)
+    }
+}

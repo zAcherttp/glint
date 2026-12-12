@@ -1,0 +1,105 @@
+//! Cells -> ANSI byte stream. Only changed cells are sent, SGR state is cached, frames are wrapped in
+//! synchronized-output markers so they never tear.
+
+use crate::glyph::{index16, index256, Cell};
+use crate::scene::ColorDepth;
+use std::fmt::Write;
+
+pub struct Presenter {
+    pub cols: usize,
+    pub rows: usize,
+    prev: Vec<Option<Cell>>,
+    cur_fg: Option<[u8; 3]>,
+    cur_bg: Option<[u8; 3]>,
+    pub threshold: u8,
+    pub buf: String,
+}
+
+impl Presenter {
+    pub fn new(cols: usize, rows: usize) -> Presenter {
+        Presenter {
+            cols,
+            rows,
+            prev: vec![None; cols * rows],
+            cur_fg: None,
+            cur_bg: None,
+            threshold: 3,
+            buf: String::with_capacity(cols * rows * 24),
+        }
+    }
+
+    /// Force a full repaint next frame.
+    pub fn invalidate(&mut self) {
+        self.prev.iter_mut().for_each(|c| *c = None);
+        self.cur_fg = None;
+        self.cur_bg = None;
+    }
+
+    fn close(a: [u8; 3], b: [u8; 3], t: u8) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| x.abs_diff(*y) <= t)
+    }
+
+    fn changed(&self, old: &Option<Cell>, new: &Cell) -> bool {
+        let Some(o) = old else { return true };
+        if o.ch != new.ch {
+            return true;
+        }
+        if !Self::close(o.bg, new.bg, self.threshold) {
+            return true;
+        }
+        new.uses_fg() && !Self::close(o.fg, new.fg, self.threshold)
+    }
+
+    fn sgr(buf: &mut String, c: [u8; 3], fg: bool, depth: ColorDepth) {
+        match depth {
+            ColorDepth::True => {
+                let _ = write!(buf, "\x1b[{};2;{};{};{}m", if fg { 38 } else { 48 }, c[0], c[1], c[2]);
+            }
+            ColorDepth::C256 => {
+                let _ = write!(buf, "\x1b[{};5;{}m", if fg { 38 } else { 48 }, index256(c));
+            }
+            ColorDepth::C16 => {
+                let i = index16(c);
+                let code = match (fg, i < 8) {
+                    (true, true) => 30 + i as u32,
+                    (true, false) => 90 + (i - 8) as u32,
+                    (false, true) => 40 + i as u32,
+                    (false, false) => 100 + (i - 8) as u32,
+                };
+                let _ = write!(buf, "\x1b[{code}m");
+            }
+        }
+    }
+
+    /// Encode a frame. Returns the bytes to write (may be just the sync markers).
+    pub fn encode(&mut self, cells: &[Cell], depth: ColorDepth) -> &str {
+        self.buf.clear();
+        self.buf.push_str("\x1b[?2026h");
+        let mut cursor: Option<(usize, usize)> = None;
+        for y in 0..self.rows {
+            for x in 0..self.cols {
+                let i = y * self.cols + x;
+                let c = cells[i];
+                if !self.changed(&self.prev[i], &c) {
+                    continue;
+                }
+                if cursor != Some((x, y)) {
+                    let _ = write!(self.buf, "\x1b[{};{}H", y + 1, x + 1);
+                }
+                if self.cur_bg != Some(c.bg) {
+                    Self::sgr(&mut self.buf, c.bg, false, depth);
+                    self.cur_bg = Some(c.bg);
+                }
+                if c.uses_fg() && self.cur_fg != Some(c.fg) {
+                    Self::sgr(&mut self.buf, c.fg, true, depth);
+                    self.cur_fg = Some(c.fg);
+                }
+                self.buf.push(c.ch);
+                self.prev[i] = Some(c);
+                cursor = if x + 1 < self.cols { Some((x + 1, y)) } else { None };
+            }
+        }
+        self.buf.push_str("\x1b[?2026l");
+        &self.buf
+    }
+}

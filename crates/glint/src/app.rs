@@ -1,0 +1,372 @@
+//! Frame loop (live terminal), offscreen snapshots and benchmarks.
+
+use crate::glyph::{cell_pixels, Cell, Glypher};
+use crate::present::Presenter;
+use crate::render::{self, Renderer};
+use crate::scene::{Mode, Scene};
+use crate::{png, Saver};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub struct RunOptions {
+    /// Fixed (cols, rows); `None` = terminal size.
+    pub size: Option<(usize, usize)>,
+    /// Draw fps + per-stage timings on the top row.
+    pub stats: bool,
+    /// Seconds per saver when several are given.
+    pub cycle: Option<f32>,
+    pub time_scale: f32,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        RunOptions { size: None, stats: false, cycle: None, time_scale: 1.0 }
+    }
+}
+
+pub(crate) fn internal_size(cols: usize, rows: usize, mode: Mode, scale: f32) -> (usize, usize, f32) {
+    let (px, py, pa) = cell_pixels(mode);
+    let w = ((cols * px) as f32 * scale).round().max(8.0) as usize;
+    let h = ((rows * py) as f32 * scale).round().max(4.0) as usize;
+    (w, h, pa)
+}
+
+fn draw_text(cells: &mut [Cell], cols: usize, row: usize, text: &str) {
+    for (i, ch) in text.chars().enumerate().take(cols) {
+        cells[row * cols + i] = Cell { ch, fg: [230, 230, 230], bg: [20, 20, 24] };
+    }
+}
+
+// ---------- live ----------
+
+#[cfg(feature = "term")]
+mod live {
+    use super::*;
+    use crossterm::event::{self, Event, KeyEventKind};
+    use crossterm::{cursor, execute, terminal};
+    use std::io::{self, Write};
+    use std::time::Duration;
+
+    struct TermGuard;
+    impl Drop for TermGuard {
+        fn drop(&mut self) {
+            restore_terminal();
+        }
+    }
+
+    fn restore_terminal() {
+        let mut out = io::stdout();
+        let _ = out.write_all(b"\x1b[0m\x1b[?2026l");
+        let _ = execute!(out, cursor::Show, terminal::LeaveAlternateScreen);
+        let _ = terminal::disable_raw_mode();
+        let _ = out.flush();
+    }
+
+    /// Run savers in the terminal until a key is pressed.
+    pub fn run(mut savers: Vec<Box<dyn Saver>>, opts: RunOptions) -> Result<(), String> {
+        if savers.is_empty() {
+            return Err("nothing to run".into());
+        }
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_terminal();
+            prev_hook(info);
+        }));
+        terminal::enable_raw_mode().map_err(|e| format!("cannot enter raw mode (not a terminal?): {e}"))?;
+        let _guard = TermGuard;
+        let mut out = io::stdout().lock();
+        execute!(out, terminal::EnterAlternateScreen, cursor::Hide, terminal::Clear(terminal::ClearType::All))
+            .map_err(|e| e.to_string())?;
+
+        let term_size = || -> (usize, usize) {
+            opts.size.unwrap_or_else(|| terminal::size().map(|(c, r)| (c as usize, r as usize)).unwrap_or((100, 30)))
+        };
+        let (mut cols, mut rows) = term_size();
+        let mut si = 0usize;
+        let mut scale = savers[0].scene().render.scale.unwrap_or(0.85);
+        let first = savers[0].scene();
+        let (w, h, pa) = internal_size(cols, rows, first.render.mode, scale);
+        let mut r = Renderer::new(w, h, pa);
+        let mut presenter = Presenter::new(cols, rows);
+        let mut cells = Vec::new();
+
+        let start = Instant::now();
+        let mut scene_start = 0.0f32;
+        let mut last = start;
+        let (mut acc_ms, mut acc_n) = (0.0f32, 0u32);
+        let (mut fps_avg, mut bytes_avg) = (0.0f32, 0.0f32);
+        let mut notice: Option<(String, Instant)> = None;
+
+        'outer: loop {
+            let frame_start = Instant::now();
+            let mut resized = false;
+            while event::poll(Duration::ZERO).unwrap_or(false) {
+                match event::read() {
+                    Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => break 'outer,
+                    Ok(Event::Resize(_, _)) => resized = true,
+                    _ => {}
+                }
+            }
+            let now_s = start.elapsed().as_secs_f32();
+            if let Some(c) = opts.cycle {
+                if savers.len() > 1 && now_s - scene_start > c {
+                    si = (si + 1) % savers.len();
+                    scene_start = now_s;
+                    scale = savers[si].scene().render.scale.unwrap_or(scale);
+                    r.reset();
+                }
+            }
+            if let Some(w) = savers[si].poll_reload() {
+                r.reset();
+                presenter.invalidate();
+                let msg = if w.is_empty() { "reloaded".to_string() } else { w.join(" | ") };
+                notice = Some((msg, Instant::now()));
+            }
+            if resized {
+                (cols, rows) = term_size();
+                presenter = Presenter::new(cols, rows);
+                let _ = execute!(out, terminal::Clear(terminal::ClearType::All));
+            }
+
+            let dt = frame_start.duration_since(last).as_secs_f32();
+            last = frame_start;
+            let t = (now_s - scene_start) * opts.time_scale;
+            savers[si].update(t, dt * opts.time_scale);
+            let scene = savers[si].scene();
+            let (w, h, pa) = internal_size(cols, rows, scene.render.mode, scale);
+            r.resize(w, h, pa);
+
+            let t0 = Instant::now();
+            r.render(scene, t, dt * opts.time_scale);
+            let render_ms = t0.elapsed().as_secs_f32() * 1000.0;
+
+            Glypher { cols, rows }.build(
+                &r.out,
+                r.w,
+                r.h,
+                &scene.render,
+                render::background_display(scene),
+                &mut cells,
+            );
+            if opts.stats {
+                let tm = r.times;
+                let line = format!(
+                    " {} {:.0}fps {:.1}ms [sh {:.1} ras {:.1} ao {:.1} lit {:.1} taa {:.1} post {:.1}] {}x{} {:.0}KB/s ",
+                    scene.name, fps_avg, render_ms, tm.shadow, tm.raster, tm.ao, tm.light, tm.taa, tm.post, r.w,
+                    r.h, bytes_avg * fps_avg / 1024.0
+                );
+                draw_text(&mut cells, cols, 0, &line);
+            }
+            if let Some((msg, at)) = &notice {
+                if at.elapsed().as_secs_f32() < 4.0 {
+                    draw_text(&mut cells, cols, rows.saturating_sub(1), &format!(" {msg} "));
+                } else {
+                    notice = None;
+                    presenter.invalidate();
+                }
+            }
+            let bytes = presenter.encode(&cells, scene.render.color);
+            bytes_avg = bytes_avg * 0.9 + bytes.len() as f32 * 0.1;
+            if out.write_all(bytes.as_bytes()).and_then(|_| out.flush()).is_err() {
+                break;
+            }
+
+            // dynamic resolution: hold the fps target
+            acc_ms += render_ms;
+            acc_n += 1;
+            let budget = 1000.0 / scene.render.fps;
+            if scene.render.scale.is_none() && acc_n >= 20 {
+                let avg = acc_ms / acc_n as f32;
+                let old = scale;
+                if avg > budget * 0.75 {
+                    scale = (scale - 0.05).max(0.35);
+                } else if avg < budget * 0.4 {
+                    scale = (scale + 0.05).min(1.0);
+                }
+                if (old - scale).abs() > 1e-3 {
+                    r.reset();
+                }
+                acc_ms = 0.0;
+                acc_n = 0;
+            }
+
+            let target = 1.0 / scene.render.fps;
+            let spent = frame_start.elapsed().as_secs_f32();
+            if spent < target {
+                std::thread::sleep(Duration::from_secs_f32(target - spent));
+            }
+            fps_avg = fps_avg * 0.9 + (1.0 / frame_start.elapsed().as_secs_f32().max(1e-4)) * 0.1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "term")]
+pub use live::run;
+
+// ---------- offscreen ----------
+
+/// Render `frames` frames ending at `t_end` (warms up TAA and particles); returns the renderer and cells.
+pub fn render_offscreen(scene: &Scene, cols: usize, rows: usize, t_end: f32, frames: usize) -> (Renderer, Vec<Cell>) {
+    let scale = scene.render.scale.unwrap_or(1.0);
+    let (w, h, pa) = internal_size(cols, rows, scene.render.mode, scale);
+    let mut r = Renderer::new(w, h, pa);
+    let dt = 1.0 / 30.0;
+    for k in 0..frames.max(1) {
+        let t = t_end - (frames.max(1) - 1 - k) as f32 * dt;
+        r.render(scene, t, dt);
+    }
+    let mut cells = Vec::new();
+    Glypher { cols, rows }.build(&r.out, r.w, r.h, &scene.render, render::background_display(scene), &mut cells);
+    (r, cells)
+}
+
+/// Rasterise cells into an RGB image the way a terminal would show them (8x16 px per cell).
+pub fn preview_rgb(cells: &[Cell], cols: usize, rows: usize) -> (usize, usize, Vec<u8>) {
+    const CW: usize = 8;
+    const CH: usize = 16;
+    let (w, h) = (cols * CW, rows * CH);
+    let mut img = vec![0u8; w * h * 3];
+    let mut put = |x: usize, y: usize, c: [u8; 3]| {
+        let i = (y * w + x) * 3;
+        img[i..i + 3].copy_from_slice(&c);
+    };
+    for cy in 0..rows {
+        for cx in 0..cols {
+            let c = cells[cy * cols + cx];
+            for y in 0..CH {
+                for x in 0..CW {
+                    put(cx * CW + x, cy * CH + y, c.bg);
+                }
+            }
+            let code = c.ch as u32;
+            if let Some(mask) = crate::glyph::QUAD.iter().position(|&q| q == c.ch).filter(|&m| m > 0) {
+                for y in 0..CH {
+                    for x in 0..CW {
+                        let k = (x * 2 / CW) | ((y * 2 / CH) << 1);
+                        if mask & (1 << k) != 0 {
+                            put(cx * CW + x, cy * CH + y, c.fg);
+                        }
+                    }
+                }
+            } else if (0x2801..=0x28FF).contains(&code) {
+                let bits = (code - 0x2800) as u8;
+                const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+                for (dy, row) in BITS.iter().enumerate() {
+                    for (dx, b) in row.iter().enumerate() {
+                        if bits & b != 0 {
+                            let (ox, oy) = (cx * CW + 1 + dx * 4, cy * CH + 1 + dy * 4);
+                            for y in 0..2 {
+                                for x in 0..2 {
+                                    put(ox + x, oy + y, c.fg);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if c.ch != ' ' {
+                const RAMP: &str = " .,:;i1tfLCG08@";
+                let k = RAMP.find(c.ch).unwrap_or(7) as f32 / (RAMP.len() - 1) as f32;
+                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k * 0.7) as u8;
+                for y in 3..CH - 3 {
+                    for x in 1..CW - 1 {
+                        put(
+                            cx * CW + x,
+                            cy * CH + y,
+                            [mix(c.bg[0], c.fg[0]), mix(c.bg[1], c.fg[1]), mix(c.bg[2], c.fg[2])],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    (w, h, img)
+}
+
+/// Write `out.png` (terminal preview) + `out-raw.png` (render buffer), or `out.ans` (ANSI text).
+pub fn snap(scene: &Scene, cols: usize, rows: usize, t: f32, out: &Path) -> Result<String, String> {
+    let (r, cells) = render_offscreen(scene, cols, rows, t, 60);
+    let ext = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext == "ans" || ext == "txt" {
+        let mut p = Presenter::new(cols, rows);
+        let mut text = p.encode(&cells, scene.render.color).to_string();
+        text.push_str("\x1b[0m\n");
+        std::fs::write(out, text).map_err(|e| e.to_string())?;
+        return Ok(format!("wrote {}", out.display()));
+    }
+    let (w, h, img) = preview_rgb(&cells, cols, rows);
+    png::write_rgb(out, w, h, &img).map_err(|e| e.to_string())?;
+    let raw: Vec<u8> =
+        r.out.iter().flat_map(|c| [(c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8]).collect();
+    let raw_path = PathBuf::from(format!("{}-raw.png", out.with_extension("").display()));
+    png::write_rgb(&raw_path, r.w, r.h, &raw).map_err(|e| e.to_string())?;
+    Ok(format!("wrote {} ({cols}x{rows} cells) and {} ({}x{} px)", out.display(), raw_path.display(), r.w, r.h))
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BenchReport {
+    pub cols: usize,
+    pub rows: usize,
+    pub w: usize,
+    pub h: usize,
+    pub frames: usize,
+    pub render: f32,
+    pub stages: render::Times,
+    pub glyph: f32,
+    pub encode: f32,
+    pub bytes: f32,
+}
+
+impl std::fmt::Display for BenchReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = &self.stages;
+        write!(
+            f,
+            "{}x{} cells, {}x{} px, {} threads, {} frames\n  render {:.2} ms (shadow {:.2}, raster {:.2}, ao/gi {:.2}, light {:.2}, taa {:.2}, post {:.2})\n  glyph {:.2} ms, encode {:.2} ms, {:.1} KB/frame",
+            self.cols, self.rows, self.w, self.h, render::threads(), self.frames, self.render, s.shadow, s.raster,
+            s.ao, s.light, s.taa, s.post, self.glyph, self.encode, self.bytes / 1024.0
+        )
+    }
+}
+
+/// Time the whole pipeline offscreen (averages per frame).
+pub fn bench(scene: &Scene, cols: usize, rows: usize, frames: usize) -> BenchReport {
+    let scale = scene.render.scale.unwrap_or(1.0);
+    let (w, h, pa) = internal_size(cols, rows, scene.render.mode, scale);
+    let mut r = Renderer::new(w, h, pa);
+    let mut p = Presenter::new(cols, rows);
+    let mut cells = Vec::new();
+    let n = frames.max(1);
+    let mut rep = BenchReport { cols, rows, w, h, frames: n, ..Default::default() };
+    let bg = render::background_display(scene);
+    for k in 0..n {
+        let t = k as f32 / 30.0;
+        let t0 = Instant::now();
+        r.render(scene, t, 1.0 / 30.0);
+        rep.render += t0.elapsed().as_secs_f32() * 1000.0;
+        let tm = r.times;
+        rep.stages.shadow += tm.shadow;
+        rep.stages.raster += tm.raster;
+        rep.stages.ao += tm.ao;
+        rep.stages.light += tm.light;
+        rep.stages.taa += tm.taa;
+        rep.stages.post += tm.post;
+        let t1 = Instant::now();
+        Glypher { cols, rows }.build(&r.out, r.w, r.h, &scene.render, bg, &mut cells);
+        rep.glyph += t1.elapsed().as_secs_f32() * 1000.0;
+        let t2 = Instant::now();
+        rep.bytes += p.encode(&cells, scene.render.color).len() as f32;
+        rep.encode += t2.elapsed().as_secs_f32() * 1000.0;
+    }
+    let f = n as f32;
+    rep.render /= f;
+    rep.glyph /= f;
+    rep.encode /= f;
+    rep.bytes /= f;
+    let s = &mut rep.stages;
+    for v in [&mut s.shadow, &mut s.raster, &mut s.ao, &mut s.light, &mut s.taa, &mut s.post] {
+        *v /= f;
+    }
+    rep
+}

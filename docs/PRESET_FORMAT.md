@@ -1,0 +1,94 @@
+# `.glint` preset format
+
+A preset is a folder:
+
+```
+katana/
+  katana.glint     scene description (required)
+  thumb.ppm        optional thumbnail (made by `glint snap`)
+  *.obj / *.glb    optional models
+```
+
+## Why a custom format
+A new language needs a parser on day one. TOML, YAML and JSON are bigger than this whole format.
+This is an INI subset that parses in ~150 lines with no allocation tricks.
+
+## Grammar
+
+```
+file     = { line }
+line     = blank | comment | section | pair
+comment  = "#" ...                      (also allowed after a value)
+section  = "[" kind [ " " name ] "]"     e.g. [mesh blade], [light key], [render]
+pair     = key "=" value
+value    = number | vec | string | bool | ident | call
+number   = 1, -0.5, 3e2
+vec      = 2 to 4 numbers separated by spaces:   0.1 0.2 0.3
+color    = vec, or "#rrggbb", or "#rrggbb" "*" number   (linear after decoding sRGB hex)
+string   = "quoted"
+bool     = on | off
+ident    = bare word: half, aces, orbit
+call     = ident "(" args ")"          e.g. torus(1.0, 0.25)   sine(0.2, 10)
+```
+
+Rules: keys are lower_snake_case. Unknown keys are a warning, not an error (forward compatible).
+Later sections may reference earlier ones by name (`parent = blade`, `material = steel`).
+
+## Sections
+
+### `[preset]`
+`name`, `author`, `description`, `version`.
+
+### `[render]`
+`mode` (half|quad|braille|halftone|ascii), `color` (truecolor|256|16), `fps`, `scale` (auto or number),
+`exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),
+`ao_radius`, `gi` (strength, 0=off), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,
+`lift`, `gain`, `dither` (bayer|halftone|none), `halftone_angle`, `halftone_cell`.
+
+### `[environment]`
+`background` (colour), `sky_top`, `sky_horizon`, `ground` (colours for the SH ambient),
+`ambient` (strength), `fog` (colour), `fog_density`.
+
+### `[camera]`
+`fov`, `eye`, `target`, `up`, `near`, `far`, plus animation keys (below).
+
+### `[material <name>]`
+`base`, `metallic`, `roughness`, `emissive`, `emissive_strength`, `pattern` (procedural detail, see below).
+
+### `[mesh <name>]`
+`geometry` = builder call or `"file.obj"`, `material`, `parent`, `position`, `rotation` (degrees xyz),
+`scale`, `cast_shadow`, `visible`, plus animation keys.
+
+### `[light <name>]`
+`type` (directional|point|spot|softbox), `position`, `direction`, `color`, `intensity`, `range`, `size`
+(softbox w h), `target` (softbox/spot aim point), `axis` (softbox long-side direction), `angle` (spot cone), `shadow` (on|off), plus animation keys.
+
+### `[particles <name>]`
+`emitter` (point|box|mesh name), `rate`, `life`, `velocity`, `spread`, `gravity`, `drag`, `size`,
+`color_start`, `color_end`, `additive` (on|off).
+
+## Animation keys
+Any numeric or vector key can be followed by a modifier key with the same prefix:
+
+```
+rotation        = 0 0 -32
+rotation.anim   = sine(0.05, 0 8 0)        # freq Hz, amplitude per axis
+position.anim   = drift(0.02, 0.1)         # slow noise wander: freq, amplitude
+intensity.anim  = pulse(0.2, 0.15)         # freq, depth (multiplicative)
+eye.anim        = orbit(0.01, 0 1 0)       # rev/s, axis, around target
+```
+
+Functions: `sine(freq, amp)`, `pulse(freq, depth)`, `drift(freq, amp)`, `flicker(rate, depth)`,
+`orbit(revs_per_sec, axis)`, `spin(revs_per_sec, axis)`, `keys(t0 v0, t1 v1, ...)` with linear interpolation.
+
+## Procedural patterns (material `pattern`)
+Cheap per-pixel functions on object-space position, so presets get detail without textures:
+`checker(scale)`, `stripes(scale, axis)`, `noise(scale, amount)`, `diamonds(scale, color2)`,
+`wave_line(axis, freq, amp, width, color2, offset)` (the hamon line on a blade; the band turns frosty: less metallic, rougher).
+
+## Geometry builders
+`box(w,h,d)`, `sphere(r,seg)`, `torus(R,r,seg,sides)`, `cylinder(r,h,seg)`, `cone(r,h,seg)`, `plane(w,d)`,
+`capsule(r,h,seg)`, `lathe(profile, seg)`, `extrude(profile, depth)`, `sweep(profile, curve, twist, taper)`.
+Profiles and curves are inline lists: `[0 0, 0.02 0, 0.015 0.3]`.
+`curve` accepts `arc(length, sag)` for a gently curved blade, or `line(length)`. `taper` is the fraction of
+length at the -X end that narrows to a point. Sweep profiles are (z, y) points.

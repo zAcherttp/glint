@@ -1,0 +1,18 @@
+[package]
+name = "glintfx"
+description = "Tiny CPU rendering engine for terminal screensavers: GGX, softbox lights, shadows, SSAO, SSGI, TAA, bloom, halftone glyphs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["terminal", "screensaver", "renderer", "ascii", "graphics"]
+categories = ["rendering", "command-line-interface"]
+
+[features]
+default = ["term"]
+# live terminal loop (raw mode, alt screen, key handling)
+term = ["dep:crossterm"]
+
+[dependencies]
+crossterm = { version = "0.28", optional = true }
