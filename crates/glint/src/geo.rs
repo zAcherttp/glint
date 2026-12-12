@@ -28,6 +28,8 @@ pub struct Part {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: V3,
+    /// UV set the textures use (`TEXCOORD_n`)
+    pub uv_set: u8,
     /// decoded textures (PNG or baseline JPEG)
     pub maps: crate::scene::Maps,
 }

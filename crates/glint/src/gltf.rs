@@ -2,8 +2,9 @@
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
 //! (matrix or TRS) applied. Materials come along as PBR factors plus base-colour, metallic-roughness and
-//! emissive textures (PNG or baseline JPEG) with `TEXCOORD_0` UVs (`Geo::parts`, one part index per
-//! triangle), used when the preset names no material. Normal/occlusion maps, skins and animation are ignored.
+//! emissive textures (PNG or baseline JPEG) with the UV set they name (`Geo::parts`, one part index per
+//! triangle), used when the preset names no material. Normal/occlusion maps, samplers (textures always
+//! repeat), sparse accessors, skins and animation are ignored.
 
 use crate::geo::{Geo, Part};
 use crate::math::{v3, Mat4, V3};
@@ -285,7 +286,8 @@ impl Doc {
         let buf = bv.get("buffer").and_then(Json::idx).and_then(|b| self.buffers.get(b)).ok_or("gltf: bad buffer")?;
         let base = bv.get("byteOffset").and_then(Json::idx).unwrap_or(0)
             + acc.get("byteOffset").and_then(Json::idx).unwrap_or(0);
-        let stride = bv.get("byteStride").and_then(Json::idx).unwrap_or(comps * csize);
+        // a stride below the element size is invalid glTF: read tightly packed instead
+        let stride = bv.get("byteStride").and_then(Json::idx).unwrap_or(0).max(comps * csize);
         let norm = acc.get("normalized") == Some(&Json::Bool(true));
         // check the extent before allocating: `count` comes from the file
         let last =
@@ -372,7 +374,10 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo, default_part: u16) ->
             Some(na) => Some(doc.floats(na, 3)?),
             None => None,
         };
-        let uvs = match attrs.get("TEXCOORD_0").and_then(Json::idx) {
+        let part = p.get("material").and_then(Json::idx).map_or(default_part, |i| i.min(default_part as usize) as u16);
+        // the UV set the material's textures name (`texCoord`, default 0)
+        let set = g.parts.get(part as usize).map_or(0, |p| p.uv_set);
+        let uvs = match attrs.get(&format!("TEXCOORD_{set}")).and_then(Json::idx) {
             Some(ta) => Some(doc.floats(ta, 2)?),
             None => None,
         };
@@ -386,7 +391,6 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo, default_part: u16) ->
             Some(ia) => doc.indices(ia)?,
             None => (0..nv as u32).collect(),
         };
-        let part = p.get("material").and_then(Json::idx).map_or(default_part, |i| i.min(default_part as usize) as u16);
         let at = |v: &[f32], i: usize| v3(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]);
         for t in idx.chunks_exact(3) {
             let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -395,7 +399,7 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo, default_part: u16) ->
             }
             let (pa, pb, pc) = (m.point(at(&pos, a)), m.point(at(&pos, b)), m.point(at(&pos, c)));
             let flat = (pb - pa).cross(pc - pa).norm();
-            let n = |i: usize| nrm.as_ref().map(|v| m.normal(at(v, i))).unwrap_or(flat);
+            let n = |i: usize| nrm.as_ref().filter(|v| v.len() >= i * 3 + 3).map_or(flat, |v| m.normal(at(v, i)));
             let i0 = g.push_vert(pa, n(a));
             g.push_vert(pb, n(b));
             g.push_vert(pc, n(c));
@@ -445,7 +449,7 @@ pub fn load(path: &Path) -> Result<Geo, String> {
             None if i == 0 => bin.clone(),
             None => Vec::new(),
             Some(u) if u.starts_with("data:") => base64(u.split_once(',').map(|x| x.1).unwrap_or(""))?,
-            Some(u) => std::fs::read(dir.join(u)).map_err(|e| format!("gltf buffer {u}: {e}"))?,
+            Some(u) => std::fs::read(dir.join(uri_path(u))).map_err(|e| format!("gltf buffer {u}: {e}"))?,
         });
     }
     let doc = Doc { json, buffers };
@@ -478,6 +482,7 @@ pub fn load(path: &Path) -> Result<Geo, String> {
             metallic: 0.0,
             roughness: 0.6,
             emissive: V3::ZERO,
+            uv_set: 0,
             maps: Maps::default(),
         });
     }
@@ -510,6 +515,12 @@ fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
                 metallic: f("metallicFactor", 1.0).clamp(0.0, 1.0),
                 roughness: f("roughnessFactor", 1.0).clamp(0.0, 1.0),
                 emissive: v(&e, 0.0) * strength,
+                uv_set: ["baseColorTexture", "metallicRoughnessTexture"]
+                    .iter()
+                    .find_map(|k| pbr?.get(k)?.get("texCoord")?.idx())
+                    .or_else(|| m.get("emissiveTexture")?.get("texCoord")?.idx())
+                    .unwrap_or(0)
+                    .min(7) as u8,
                 maps: Maps {
                     base: slot(pbr, "baseColorTexture").and_then(|ti| texture(doc, dir, ti, true)),
                     mr: slot(pbr, "metallicRoughnessTexture").and_then(|ti| texture(doc, dir, ti, false)),
@@ -533,7 +544,7 @@ fn texture(doc: &Doc, dir: &Path, ti: usize, srgb: bool) -> Option<std::sync::Ar
     } else {
         match img.get("uri")?.str()? {
             u if u.starts_with("data:") => base64(u.split_once(',')?.1).ok()?,
-            u => std::fs::read(dir.join(u)).ok()?,
+            u => std::fs::read(dir.join(uri_path(u))).ok()?,
         }
     };
     Texture::decode_as(&bytes, srgb).ok().map(std::sync::Arc::new)
@@ -542,6 +553,27 @@ fn texture(doc: &Doc, dir: &Path, ti: usize, srgb: bool) -> Option<std::sync::Ar
 /// Texture index of a material slot such as `{"baseColorTexture": {"index": 0}}`.
 fn slot(obj: Option<&Json>, key: &str) -> Option<usize> {
     obj?.get(key)?.get("index")?.idx()
+}
+
+/// A relative glTF URI as a file path: `%XX` escapes decoded (`my%20tex.png` -> `my tex.png`).
+fn uri_path(u: &str) -> String {
+    let b = u.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -575,6 +607,8 @@ mod tests {
 
     #[test]
     fn base64_decodes() {
+        assert_eq!(uri_path("my%20tex%2Fx.png"), "my tex/x.png");
+        assert_eq!(uri_path("100%.png"), "100%.png");
         assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
     }
 

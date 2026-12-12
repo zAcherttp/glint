@@ -175,26 +175,36 @@ pub fn decode(data: &[u8]) -> Result<Rgba, String> {
             }
         }
     };
-    let raw_index = |y: usize, k: usize| -> usize {
+    // sample k at full precision (palette indices, tRNS colour keys)
+    let raw = |y: usize, k: usize| -> u32 {
         let row = &img[y * stride..(y + 1) * stride];
-        if depth == 8 {
-            row[k] as usize
-        } else {
-            let bit = k * depth;
-            ((row[bit / 8] >> (8 - depth - bit % 8)) as u32 & max) as usize
+        match depth {
+            16 => (row[k * 2] as u32) << 8 | row[k * 2 + 1] as u32,
+            8 => row[k] as u32,
+            d => {
+                let bit = k * d;
+                (row[bit / 8] >> (8 - d - bit % 8)) as u32 & max
+            }
         }
     };
+    // tRNS for grey / RGB is one colour key (16-bit fields) that becomes fully transparent
+    let key = |i: usize| trns.get(i * 2..i * 2 + 2).map(|b| (b[0] as u32) << 8 | b[1] as u32);
+    let (key_g, key_rgb) = (key(0), (key(0), key(1), key(2)));
     let mut px = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
             px.push(match ctype {
                 0 => {
                     let g = sample(y, x);
-                    [g, g, g, 255]
+                    [g, g, g, if key_g == Some(raw(y, x)) { 0 } else { 255 }]
                 }
-                2 => [sample(y, x * 3), sample(y, x * 3 + 1), sample(y, x * 3 + 2), 255],
+                2 => {
+                    let hit = matches!(key_rgb, (Some(r), Some(g), Some(b))
+                        if (r, g, b) == (raw(y, x * 3), raw(y, x * 3 + 1), raw(y, x * 3 + 2)));
+                    [sample(y, x * 3), sample(y, x * 3 + 1), sample(y, x * 3 + 2), if hit { 0 } else { 255 }]
+                }
                 3 => {
-                    let i = raw_index(y, x);
+                    let i = raw(y, x) as usize;
                     let c = plte.get(i * 3..i * 3 + 3).ok_or("png: palette index out of range")?;
                     [c[0], c[1], c[2], trns.get(i).copied().unwrap_or(255)]
                 }

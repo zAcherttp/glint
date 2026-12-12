@@ -195,6 +195,7 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
     let mut comps: Vec<Comp> = Vec::new();
     let (mut hmax, mut vmax) = (1usize, 1usize);
     let mut restart = 0usize;
+    let mut adobe: Option<u8> = None;
     let t = idct_table();
     let mut at = 2;
     loop {
@@ -294,6 +295,8 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                 return Err("jpeg: progressive, lossless or arithmetic-coded JPEG is not supported".into());
             }
             0xDD => restart = be16(seg, 0)?,
+            // Adobe APP14: transform 0 means the three components are RGB, not YCbCr
+            0xEE if seg.starts_with(b"Adobe") && seg.len() >= 12 => adobe = Some(seg[11]),
             0xDA => {
                 if comps.is_empty() {
                     return Err("jpeg: scan before frame header".into());
@@ -313,7 +316,10 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                     comps[ci].decoded = true;
                 }
                 if comps.iter().all(|c| c.decoded) {
-                    return Ok(assemble(&comps, w, h, hmax, vmax));
+                    // RGB when Adobe says so, or (no Adobe marker) when the component ids spell R, G, B
+                    let ids: Vec<u8> = comps.iter().map(|c| c.id).collect();
+                    let rgb = comps.len() == 3 && (adobe == Some(0) || (adobe.is_none() && ids == b"RGB"));
+                    return Ok(assemble(&comps, w, h, hmax, vmax, rgb));
                 }
                 continue;
             }
@@ -372,8 +378,9 @@ fn scan(
                         if s > 11 {
                             return Err("jpeg: bad DC category".into());
                         }
-                        c.dc_pred += b.receive(s);
-                        coef[0] = (c.dc_pred * q[0] as i32) as f32;
+                        // clamped: hostile input must not overflow the running sum
+                        c.dc_pred = (c.dc_pred + b.receive(s)).clamp(-(1 << 20), 1 << 20);
+                        coef[0] = c.dc_pred as f32 * q[0] as f32;
                         let mut k = 1;
                         while k < 64 {
                             let rs = b.decode(&ac[c.ta])?;
@@ -410,7 +417,7 @@ fn scan(
     Ok(p)
 }
 
-fn assemble(comps: &[Comp], w: usize, h: usize, hmax: usize, vmax: usize) -> Rgba {
+fn assemble(comps: &[Comp], w: usize, h: usize, hmax: usize, vmax: usize, rgb: bool) -> Rgba {
     // centred bilinear upsampling of subsampled planes: the same weights as libjpeg's "fancy" upsampling
     let at = |c: &Comp, x: usize, y: usize| -> f32 {
         let stride = c.bw * 8;
@@ -434,6 +441,9 @@ fn assemble(comps: &[Comp], w: usize, h: usize, hmax: usize, vmax: usize) -> Rgb
             if comps.len() == 1 {
                 let g = at(&comps[0], x, y) as u8;
                 px.push([g, g, g, 255]);
+            } else if rgb {
+                let f = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+                px.push([f(at(&comps[0], x, y)), f(at(&comps[1], x, y)), f(at(&comps[2], x, y)), 255]);
             } else {
                 let (yy, cb, cr) = (at(&comps[0], x, y), at(&comps[1], x, y) - 128.0, at(&comps[2], x, y) - 128.0);
                 let f = |v: f32| v.round().clamp(0.0, 255.0) as u8;

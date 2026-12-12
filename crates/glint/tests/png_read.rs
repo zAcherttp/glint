@@ -1,5 +1,6 @@
 //! PNG reader and inflate against fixtures made by other encoders (PIL/libpng, zlib): every colour type,
-//! bit depths 1/4/8/16, palette + tRNS, all five row filters, and stored / fixed / dynamic deflate blocks.
+//! bit depths 1/4/8/16, palette + tRNS, grey/RGB colour keys, all five row filters, and stored / fixed /
+//! dynamic deflate blocks.
 //! Each `x.png` has an `x.rgba` with the RGBA8 pixels the reader must produce.
 
 use glintfx::{inflate, png};
@@ -23,7 +24,7 @@ fn inflate_all_block_types() {
 
 #[test]
 fn png_fixtures_decode_exactly() {
-    for name in ["rgb8", "rgba8", "pal4", "gray1", "gray16", "avg8"] {
+    for name in ["rgb8", "rgba8", "pal4", "gray1", "gray16", "avg8", "rgbkey", "graykey"] {
         let img = png::read(&data(&format!("{name}.png"))).unwrap_or_else(|e| panic!("{name}: {e}"));
         let want = std::fs::read(data(&format!("{name}.rgba"))).unwrap();
         let got: Vec<u8> = img.px.iter().flatten().copied().collect();
@@ -89,7 +90,8 @@ fn gltf_texture_and_uvs() {
 /// IDCT rounding differs a little between decoders (measured: mean diff 0.01-0.27 of 255), hence a tolerance.
 #[test]
 fn jpeg_fixtures_decode_close_to_libjpeg() {
-    for name in ["j444", "j422", "j420", "jgray", "jrst"] {
+    // jrgb: RGB components marked by an Adobe APP14 segment (transform 0), no YCbCr conversion
+    for name in ["j444", "j422", "j420", "jgray", "jrst", "jrgb"] {
         let bytes = std::fs::read(data(&format!("{name}.jpg"))).unwrap();
         let img = glintfx::jpeg::decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!((img.w, img.h), (37, 23), "{name}");

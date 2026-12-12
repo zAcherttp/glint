@@ -64,7 +64,7 @@ image height for objects at infinity, 0=off), `focus` (focus distance; default: 
 
 ### `[mesh <name>]`
 `geometry` = builder call or a model path: `"file.obj"`, `"file.glb"` or `"file.gltf"` (glTF: every
-triangle mesh of the default scene, node transforms applied, merged into one mesh; when the section sets no `material`, each primitive keeps its glTF material as PBR factors: base colour, metallic, roughness, emissive with `KHR_materials_emissive_strength`, and the base-colour, metallic-roughness and emissive textures (PNG or baseline JPEG) through `TEXCOORD_0`; normal and occlusion maps are ignored. Only the first part's emissive drives a proxy light), `material`, `parent`, `position`, `rotation` (degrees xyz),
+triangle mesh of the default scene, node transforms applied, merged into one mesh; when the section sets no `material`, each primitive keeps its glTF material as PBR factors: base colour, metallic, roughness, emissive with `KHR_materials_emissive_strength`, and the base-colour, metallic-roughness and emissive textures (PNG or baseline JPEG) through the UV set they name; normal and occlusion maps and samplers are ignored (textures repeat). Only the first part's emissive drives a proxy light), `material`, `parent`, `position`, `rotation` (degrees xyz),
 `scale`, `cast_shadow`, `visible`, plus animation keys.
 
 ### `[light <name>]`
