@@ -72,6 +72,7 @@ Full example: [crates/glint/examples/ring.rs](crates/glint/examples/ring.rs)
 | `glint list` / `glint new NAME` | list / scaffold presets |
 | `glint snap PRESET out.png --t 3` | render one frame to PNG (terminal preview + raw) or `.ans` |
 | `glint record PRESET out.gif` | animated GIF of the terminal output (`--seconds`, `--fps`, `--cell` px) |
+| `glint record PRESET out.cast` | asciinema recording of the real escape stream (`asciinema play out.cast`) |
 | `glint bench PRESET` | per-stage timings |
 
 Flags: `--mode half|quad|braille|halftone|ascii`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,

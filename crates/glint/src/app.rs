@@ -396,6 +396,10 @@ pub fn record(
     }
     let bg = render::background_display(scene);
     let n = (seconds * fps).round().max(1.0) as usize;
+    let cast = out.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cast"));
+    if cast {
+        return record_cast(&mut r, scene, cols, rows, n, dt, bg, out);
+    }
     let mut frames = Vec::with_capacity(n);
     let mut cells = Vec::new();
     let (mut iw, mut ih) = (0, 0);
@@ -409,4 +413,85 @@ pub fn record(
     crate::gif::write(out, iw, ih, &frames, (100.0 / fps).round() as u16).map_err(|e| e.to_string())?;
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok(format!("wrote {} ({n} frames, {iw}x{ih}, {:.1} MB)", out.display(), size as f32 / 1e6))
+}
+
+/// JSON string literal (asciicast events carry raw escape codes).
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// asciinema v2 recording of the real escape stream the live screensaver would send.
+#[allow(clippy::too_many_arguments)]
+fn record_cast(
+    r: &mut Renderer,
+    scene: &Scene,
+    cols: usize,
+    rows: usize,
+    n: usize,
+    dt: f32,
+    bg: crate::math::V3,
+    out: &Path,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "{{\"version\": 2, \"width\": {cols}, \"height\": {rows}, \"title\": {}, \"env\": {{\"TERM\": \"xterm-256color\"}}}}",
+        json_str(&format!("glint: {}", scene.name))
+    );
+    let _ = writeln!(s, "[0.0, \"o\", {}]", json_str("\x1b[?25l\x1b[2J"));
+    let mut p = Presenter::new(cols, rows);
+    let mut cells = Vec::new();
+    let mut bytes = 0usize;
+    for k in 0..n {
+        let t = k as f32 * dt;
+        r.render(scene, t, dt);
+        Glypher { cols, rows }.build(&r.out, r.w, r.h, &scene.render, bg, &mut cells);
+        let frame = p.encode(&cells, scene.render.color);
+        bytes += frame.len();
+        let _ = writeln!(s, "[{t:.4}, \"o\", {}]", json_str(frame));
+    }
+    let _ = writeln!(s, "[{:.4}, \"o\", {}]", n as f32 * dt, json_str("\x1b[0m\x1b[?25h"));
+    std::fs::write(out, &s).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "wrote {} ({n} frames, {cols}x{rows} cells, {:.1} MB; {:.1} KB/frame on the wire)",
+        out.display(),
+        s.len() as f32 / 1e6,
+        bytes as f32 / n as f32 / 1e3
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asciicast_lines_are_json() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets/orbs/orbs.glint");
+        let scene = crate::load_preset_file(&dir).unwrap();
+        let out = std::env::temp_dir().join(format!("glint-test-{}.cast", std::process::id()));
+        record(&scene, 40, 12, 0.3, 10.0, 4, &out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1 + 1 + 3 + 1, "header, clear, 3 frames, reset");
+        let head = crate::gltf::parse_json(lines[0]).unwrap();
+        assert_eq!(head.get("width").and_then(|v| v.num()), Some(40.0));
+        for l in &lines[1..] {
+            let ev = crate::gltf::parse_json(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+            assert_eq!(ev.at(1).and_then(|v| v.str()), Some("o"));
+        }
+    }
 }

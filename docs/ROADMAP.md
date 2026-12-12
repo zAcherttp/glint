@@ -51,7 +51,7 @@ Engine
 - [ ] Idle detection (start after N minutes of no input) via `glint daemon`
 - [ ] Windows `.scr` wrapper, macOS / Linux launch helpers, tmux `lock-command` (recipe in README)
 - [ ] Preset gallery page (WASM build renders the same frames into a `<pre>`)
-- [x] `glint record` to GIF (asciicast later)
+- [x] `glint record` to GIF or asciicast
 
 ## v1.0 — Blood port
 - [ ] Port module by module (math, glintfile, geo, scene, render, glyph, present), pure code first

@@ -23,6 +23,7 @@ USAGE:
   glint new NAME                   scaffold ./presets/NAME/NAME.glint
   glint snap PRESET OUT [--t T]    one frame: OUT.png (+ OUT-raw.png) or OUT.ans
   glint record PRESET OUT.gif      animated GIF of the terminal output [--seconds 6 --fps 15 --cell 6]
+  glint record PRESET OUT.cast     asciinema recording of the escape stream
   glint bench PRESET [--frames N]  time the pipeline offscreen
 
 PRESET is a built-in name, a folder, or a .glint file.
