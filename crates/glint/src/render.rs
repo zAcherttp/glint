@@ -1628,7 +1628,6 @@ fn sample_bilinear(buf: &[V3], w: usize, h: usize, x: f32, y: f32) -> V3 {
     a.lerp(b, fy)
 }
 
-#[allow(clippy::too_many_arguments)]
 /// `ycc` is `lit` converted to YCoCg once per pixel (the 3x3 box below would otherwise convert each pixel nine
 /// times); `rows` are its rows y-1, y, y+1, clamped at the image edge.
 #[allow(clippy::too_many_arguments)]
