@@ -90,9 +90,10 @@ your own, darkest first: `--set 'render:ramp=" .oO@"'`).
 
 ## In the browser
 
-`web/` is a preset gallery: the same engine and cells, compiled to WebAssembly (no bindgen, ~340 KB) and drawn
-on a canvas. `sh web/build.sh`, then serve the folder (`python3 -m http.server -d web 8000`) and open
-http://localhost:8000. Single-threaded, a 160x45-cell frame takes about 20 ms.
+`web/` is a preset gallery: the same engine and cells, compiled to WebAssembly (no bindgen, ~360 KB) and drawn
+on a canvas, with pickers for the glyph mode (including `shape`) and the ASCII ramp. `sh web/build.sh`, then
+serve the folder (`python3 -m http.server -d web 8000`) and open http://localhost:8000. Single-threaded, a
+160x45-cell frame takes about 20 ms.
 
 ## Docs
 - [docs/ENGINE.md](docs/ENGINE.md): pipeline and design
