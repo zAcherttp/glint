@@ -100,6 +100,10 @@ maps: TAA averages the shimmer of distant texels.
 ### 3.5 Ambient occlusion
 - 6 cosine-distributed samples per pixel in world space, projected into the depth buffer, re-randomised per
   pixel and frame; radius in world units. TAA accumulates them.
+- AO/GI and reflections are traced at half resolution: one pixel of each 2x2 block, the block corner rotating
+  every frame so TAA sees all four. A joint bilateral upsample (bilinear weights times depth agreement
+  1/(1+20 dz)^2 and normal agreement (n.n')^4) brings them back to full resolution in one pass for both.
+  4x fewer rays; the traced pixel's depth and normal are kept beside each half-res sample.
 
 ### 3.6 Global illumination: one screen-space bounce + emissive proxies
 - Reuse the AO samples: where a sample is occluded by a surface, gather that surface's lit colour from the
@@ -147,11 +151,14 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
   (camera + mesh motion) feed McGuire et al.'s reconstruction filter: 8x8 tile max velocity, 3x3 neighbourhood
   max, 12 jittered taps along it, weighted by depth order and whether each tap's own blur reaches the pixel.
 - Depth of field (optional): gather over a golden-angle disk sized by each pixel's circle of confusion;
-  nearer taps only count where their own blur reaches the pixel.
+  nearer taps only count where their own blur reaches the pixel. The 20 tap offsets are a per-frame table and
+  the CoC a per-pixel buffer, so a tap is two multiply-adds and a lookup.
 - Lens (optional): `streaks` run a two-way IIR along each row over a squared soft-knee bright pass (decay
   ~6% of the width, blue tint); `flare` samples a quarter-res blurred bright pass at mirrored scales through the
   centre with a small RGB scale spread. Both before bloom; `chroma` offsets R outward and B inward ∝ r² in grade.
-- Bloom: threshold, 3-level downsample/upsample chain (tiny at this resolution).
+- Bloom: the threshold rides along with the first 2x downsample, then up to 4 levels, each blurred with a
+  separable [1 2 1] filter; the levels are summed at half resolution and added with one bilinear fetch per
+  pixel. Every pass runs on the pool.
 - Exposure, tonemap (AgX default, ACES optional), grade (contrast, saturation, split-tone tints for shadows /
   mids / highlights, lift / gain).
 - Vignette, film grain (static per frame or off; grain changes every cell, which costs bandwidth).

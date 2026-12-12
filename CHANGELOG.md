@@ -37,6 +37,9 @@
 - Glyph stage runs every mode on the thread pool (quadrant 2.5 -> 0.6 ms at 240x70).
 - Visibility-buffer raster: binned row bands on the thread pool, attributes resolved once per pixel; shadow
   maps rasterise in parallel bands too. Frames 12-40% faster (planet 6.5 -> 4.2 ms at 240x70).
+- AO/GI and SSR traced at half resolution with a joint bilateral upsample; single-division GGX; point lights
+  culled by range before any math; bloom and DoF reworked (parallel separable blur, tap tables). From the
+  start of this pass: planet 6.7 -> 4.0 ms, orbs 8.1 -> 5.6, clockwork 6.8 -> 4.8 at 240x70.
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.

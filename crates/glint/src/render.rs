@@ -263,6 +263,10 @@ pub struct Renderer {
     aogi: Vec<(f32, V3)>,
     refl: Vec<(V3, f32)>,
     vol_half: Vec<(V3, f32, f32)>,
+    /// half-resolution AO/GI and reflections, with the depth and normal of the pixel each was traced at
+    half_aogi: Vec<(f32, V3)>,
+    half_refl: Vec<(V3, f32)>,
+    half_key: Vec<(f32, V3)>,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
     shadow_maps: Vec<Option<ShadowMap>>,
@@ -296,6 +300,9 @@ impl Renderer {
             aogi: Vec::new(),
             refl: Vec::new(),
             vol_half: Vec::new(),
+            half_aogi: Vec::new(),
+            half_refl: Vec::new(),
+            half_key: Vec::new(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
             shadow_maps: Vec::new(),
@@ -444,35 +451,117 @@ impl Renderer {
         }
         self.times.raster = ms(t0);
 
-        // 3. AO + GI
+        // 3. AO + GI and reflections, traced at half resolution: one pixel of each 2x2 block, rotating per
+        // frame so TAA sees all four, then upsampled with depth- and normal-aware weights (4x fewer rays)
         let t0 = Instant::now();
-        {
+        let do_ao = cfg.ao > 0.0 || (self.hist_valid && cfg.gi > 0.0);
+        let do_ssr = cfg.ssr > 0.0 && self.hist_valid;
+        if do_ao || do_ssr {
+            let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+            let (ox, oy) = ((self.frame & 1) as usize, ((self.frame >> 1) & 1) as usize);
+            let at = move |hx: usize, hy: usize| ((hx * 2 + ox).min(w - 1), (hy * 2 + oy).min(h - 1));
             let g = &self.g;
-            let hist = &self.hist;
-            let hv = self.hist_valid && cfg.gi > 0.0;
-            let frame = self.frame;
-            let radius = cfg.ao_radius;
-            let do_ao = cfg.ao > 0.0;
-            let n = if self.lite { AO_SAMPLES / 2 } else { AO_SAMPLES };
-            par_rows(&mut self.aogi, w, |y, row| {
-                for (x, o) in row.iter_mut().enumerate() {
-                    *o = if do_ao || hv {
-                        ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame, n)
-                    } else {
-                        (1.0, V3::ZERO)
-                    };
+            self.half_key.resize(hw * hh, (f32::INFINITY, V3::ZERO));
+            par_rows(&mut self.half_key, hw, |hy, row| {
+                for (hx, o) in row.iter_mut().enumerate() {
+                    let (x, y) = at(hx, hy);
+                    let i = y * w + x;
+                    *o = if g.mat[i] == BG { (f32::INFINITY, V3::ZERO) } else { (g.depth[i], g.nrm[i]) };
                 }
             });
-        }
-        if cfg.ssr > 0.0 && self.hist_valid {
-            let (g, hist, pvp, eye) = (&self.g, &self.hist, self.prev_vp, fe.eye);
+            let hist = &self.hist;
             let frame = self.frame;
-            par_rows(&mut self.refl, w, |y, row| {
+            if do_ao {
+                let hv = self.hist_valid && cfg.gi > 0.0;
+                let radius = cfg.ao_radius;
+                let n = if self.lite { AO_SAMPLES / 2 } else { AO_SAMPLES };
+                self.half_aogi.resize(hw * hh, (1.0, V3::ZERO));
+                par_rows(&mut self.half_aogi, hw, |hy, row| {
+                    for (hx, o) in row.iter_mut().enumerate() {
+                        let (x, y) = at(hx, hy);
+                        *o = ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame, n);
+                    }
+                });
+            }
+            if do_ssr {
+                let (pvp, eye) = (self.prev_vp, fe.eye);
+                self.half_refl.resize(hw * hh, (V3::ZERO, 0.0));
+                par_rows(&mut self.half_refl, hw, |hy, row| {
+                    for (hx, o) in row.iter_mut().enumerate() {
+                        let (x, y) = at(hx, hy);
+                        *o = ssr(scene, g, hist, &vp, &pvp, eye, w, h, x, y, frame);
+                    }
+                });
+            }
+            // joint bilateral upsample: bilinear weights times depth and normal agreement
+            let key = &self.half_key;
+            let weights = move |x: usize, y: usize| -> [(usize, f32); 4] {
+                let i = y * w + x;
+                let (z, n) = if g.mat[i] == BG { (f32::INFINITY, V3::ZERO) } else { (g.depth[i], g.nrm[i]) };
+                let fx = ((x as f32 - ox as f32) * 0.5).clamp(0.0, (hw - 1) as f32);
+                let fy = ((y as f32 - oy as f32) * 0.5).clamp(0.0, (hh - 1) as f32);
+                let (x0, y0) = (fx as usize, fy as usize);
+                let (x1, y1) = ((x0 + 1).min(hw - 1), (y0 + 1).min(hh - 1));
+                let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                let mut out = [
+                    (y0 * hw + x0, (1.0 - tx) * (1.0 - ty)),
+                    (y0 * hw + x1, tx * (1.0 - ty)),
+                    (y1 * hw + x0, (1.0 - tx) * ty),
+                    (y1 * hw + x1, tx * ty),
+                ];
+                let mut sum = 0.0;
+                for (k, wt) in out.iter_mut() {
+                    let (zz, nn) = key[*k];
+                    let agree = if z.is_finite() && zz.is_finite() {
+                        // ~exp(-20 dz) without the exp: 1 / (1 + 20 dz)^2
+                        let dz = 1.0 / (1.0 + 20.0 * (z - zz).abs() / z.max(1e-3));
+                        let nd = n.dot(nn).max(0.0);
+                        (dz * dz) * (nd * nd) * (nd * nd)
+                    } else if z.is_finite() != zz.is_finite() {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    *wt = *wt * agree + 1e-5 * *wt;
+                    sum += *wt;
+                }
+                let inv = 1.0 / sum.max(1e-12);
+                out.iter_mut().for_each(|(_, wt)| *wt *= inv);
+                out
+            };
+            if !do_ao {
+                self.aogi.iter_mut().for_each(|r| *r = (1.0, V3::ZERO));
+            }
+            if !do_ssr {
+                self.refl.iter_mut().for_each(|r| *r = (V3::ZERO, 0.0));
+            }
+            // one pass fills both: the weights are computed once per pixel
+            let (ha, hr) = (&self.half_aogi, &self.half_refl);
+            let rp = SendPtr(self.refl.as_mut_ptr());
+            par_rows(&mut self.aogi, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = ssr(scene, g, hist, &vp, &pvp, eye, w, h, x, y, frame);
+                    let wts = weights(x, y);
+                    if do_ao {
+                        let (mut a, mut gi) = (0.0, V3::ZERO);
+                        for &(k, wt) in &wts {
+                            a += ha[k].0 * wt;
+                            gi += ha[k].1 * wt;
+                        }
+                        *o = (a, gi);
+                    }
+                    if do_ssr {
+                        let (mut c, mut k) = (V3::ZERO, 0.0);
+                        for &(j, wt) in &wts {
+                            c += hr[j].0 * wt;
+                            k += hr[j].1 * wt;
+                        }
+                        // SAFETY: `refl` has the same layout as `aogi`; this row is only touched by this task.
+                        unsafe { *rp.get().add(y * w + x) = (c, k) };
+                    }
                 }
             });
         } else {
+            self.aogi.iter_mut().for_each(|r| *r = (1.0, V3::ZERO));
             self.refl.iter_mut().for_each(|r| *r = (V3::ZERO, 0.0));
         }
         self.times.ao = ms(t0);
@@ -605,8 +694,8 @@ impl Renderer {
             std::mem::swap(&mut self.hdr, &mut self.hist_next);
         }
         let exposure = cfg.exposure;
-        for c in self.hdr.iter_mut() {
-            *c *= exposure;
+        if exposure != 1.0 {
+            par_rows(&mut self.hdr, w, |_, row| row.iter_mut().for_each(|c| *c *= exposure));
         }
         if cfg.streaks > 0.0 || cfg.flare > 0.0 {
             lens(&mut self.hdr, w, h, cfg.streaks, cfg.flare, cfg.bloom_threshold);
@@ -1336,10 +1425,11 @@ fn ggx(n: V3, v: V3, l: V3, rough: f32, f0: V3) -> V3 {
     let a = rough * rough;
     let a2 = a * a;
     let dd = nh * nh * (a2 - 1.0) + 1.0;
-    let d = a2 / (PI * dd * dd);
-    let k = (rough + 1.0) * (rough + 1.0) / 8.0;
-    let gg = nl / (nl * (1.0 - k) + k) * nv / (nv * (1.0 - k) + k);
-    fresnel(f0, vh) * (d * gg / (4.0 * nl * nv)) * nl
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    // D * G / (4 nl nv) * nl with Schlick-Smith G, folded into one division: the nl and nv of G cancel
+    // against the 4 nl nv denominator, leaving a2 nl / (4 pi dd^2 (nl(1-k)+k) (nv(1-k)+k))
+    let spec = a2 * nl / (4.0 * PI * dd * dd * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+    fresnel(f0, vh) * spec
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1407,6 +1497,9 @@ fn shade(
             LightKind::Point | LightKind::Spot => {
                 let d = l.pos - p;
                 let d2 = d.dot(d);
+                if d2 >= l.range * l.range {
+                    continue; // outside the light's window: contributes exactly 0
+                }
                 let dist = d2.sqrt();
                 let ldir = d / dist.max(1e-6);
                 let nl = n.dot(ldir);
@@ -1570,77 +1663,102 @@ fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usi
 }
 
 fn downsample(src: &[V3], w: usize, h: usize) -> (Vec<V3>, usize, usize) {
+    downsample_map(src, w, h, |c| c)
+}
+
+/// 2x box downsample of `f(src)`, rows in parallel (`f` lets the bloom threshold ride along for free).
+fn downsample_map(src: &[V3], w: usize, h: usize, f: impl Fn(V3) -> V3 + Sync) -> (Vec<V3>, usize, usize) {
     let (w2, h2) = (w.div_ceil(2).max(1), h.div_ceil(2).max(1));
     let mut out = vec![V3::ZERO; w2 * h2];
-    for y in 0..h2 {
-        for x in 0..w2 {
-            let mut s = V3::ZERO;
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let (xx, yy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
-                s += src[yy * w + xx];
-            }
-            out[y * w2 + x] = s * 0.25;
+    par_rows(&mut out, w2, |y, row| {
+        let (y0, y1) = (y * 2, (y * 2 + 1).min(h - 1));
+        for (x, o) in row.iter_mut().enumerate() {
+            let (x0, x1) = (x * 2, (x * 2 + 1).min(w - 1));
+            *o = (f(src[y0 * w + x0]) + f(src[y0 * w + x1]) + f(src[y1 * w + x0]) + f(src[y1 * w + x1])) * 0.25;
         }
-    }
+    });
     (out, w2, h2)
 }
 
+/// [1 2 1] x [1 2 1] blur, renormalised at the borders. Separable (the valid taps at a border are a product of
+/// the valid x and y taps, so two 1-D passes give exactly the 2-D result), both passes on the pool.
 fn blur3(buf: &mut [V3], w: usize, h: usize) {
-    let src = buf.to_vec();
-    for y in 0..h {
-        for x in 0..w {
-            let mut s = V3::ZERO;
-            let mut wt = 0.0;
-            for dy in -1i64..=1 {
-                for dx in -1i64..=1 {
-                    let (xx, yy) = (x as i64 + dx, y as i64 + dy);
-                    if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 {
-                        continue;
-                    }
-                    let k = [1.0, 2.0, 1.0][(dx + 1) as usize] * [1.0, 2.0, 1.0][(dy + 1) as usize];
-                    s += src[yy as usize * w + xx as usize] * k;
-                    wt += k;
-                }
+    let mut tmp = vec![V3::ZERO; buf.len()];
+    let src: &[V3] = buf;
+    par_rows(&mut tmp, w, |y, row| {
+        let r = &src[y * w..(y + 1) * w];
+        for (x, o) in row.iter_mut().enumerate() {
+            let (mut s, mut wt) = (r[x] * 2.0, 2.0);
+            if x > 0 {
+                s += r[x - 1];
+                wt += 1.0;
             }
-            buf[y * w + x] = s / wt;
+            if x + 1 < w {
+                s += r[x + 1];
+                wt += 1.0;
+            }
+            *o = s * (1.0 / wt);
         }
-    }
+    });
+    let tmp = &tmp;
+    par_rows(buf, w, |y, row| {
+        let c = &tmp[y * w..(y + 1) * w];
+        let up = (y > 0).then(|| &tmp[(y - 1) * w..y * w]);
+        let dn = (y + 1 < h).then(|| &tmp[(y + 1) * w..(y + 2) * w]);
+        let wt = 1.0 / (2.0 + up.is_some() as u8 as f32 + dn.is_some() as u8 as f32);
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut s = c[x] * 2.0;
+            if let Some(u) = up {
+                s += u[x];
+            }
+            if let Some(d) = dn {
+                s += d[x];
+            }
+            *o = s * wt;
+        }
+    });
 }
 
 fn bloom(hdr: &mut [V3], w: usize, h: usize, strength: f32, threshold: f32) {
-    let bright: Vec<V3> = hdr
-        .iter()
-        .map(|c| {
-            let l = c.max_c();
-            let k = ((l - threshold) / (l + 1e-4)).max(0.0);
-            *c * k
-        })
-        .collect();
-    let mut levels = Vec::new();
-    let (mut cur, mut cw, mut ch) = (bright, w, h);
-    for _ in 0..4 {
-        let (mut d, dw, dh) = downsample(&cur, cw, ch);
+    // the bright pass rides along with the first downsample: no full-resolution scratch image
+    let bright = |c: V3| {
+        let l = c.max_c();
+        c * ((l - threshold) / (l + 1e-4)).max(0.0)
+    };
+    let mut levels: Vec<(Vec<V3>, usize, usize)> = Vec::with_capacity(4);
+    let (mut d, mut dw, mut dh) = downsample_map(hdr, w, h, bright);
+    loop {
         blur3(&mut d, dw, dh);
-        levels.push((d.clone(), dw, dh));
-        cur = d;
-        cw = dw;
-        ch = dh;
-        if cw <= 2 || ch <= 2 {
+        let small = dw <= 2 || dh <= 2;
+        levels.push((d, dw, dh));
+        if small || levels.len() == 4 {
             break;
         }
+        let (prev, pw, ph) = levels.last().unwrap();
+        (d, dw, dh) = downsample(prev, *pw, *ph);
     }
-    // accumulate all levels at full resolution
+    // sum the levels at the first level's (half) resolution, then one bilinear fetch per full-res pixel:
+    // 2.3x fewer fetches than sampling every level per pixel, and the extra smoothing suits a glow
     let k = strength / levels.len() as f32 * 2.0;
-    let levels = &levels;
-    par_rows(hdr, w, |y, row| {
+    let (l0, w0, h0) = (&levels[0].0, levels[0].1, levels[0].2);
+    let mut sum = vec![V3::ZERO; w0 * h0];
+    let rest = &levels[1..];
+    par_rows(&mut sum, w0, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
-            let mut s = V3::ZERO;
-            for (buf, lw, lh) in levels {
-                let fx = (x as f32 + 0.5) * *lw as f32 / w as f32;
-                let fy = (y as f32 + 0.5) * *lh as f32 / h as f32;
+            let mut s = l0[y * w0 + x];
+            for (buf, lw, lh) in rest {
+                let fx = (x as f32 + 0.5) * *lw as f32 / w0 as f32;
+                let fy = (y as f32 + 0.5) * *lh as f32 / h0 as f32;
                 s += sample_bilinear(buf, *lw, *lh, fx, fy);
             }
-            *o += s * k;
+            *o = s * k;
+        }
+    });
+    let sum = &sum;
+    par_rows(hdr, w, |y, row| {
+        let fy = (y as f32 + 0.5) * h0 as f32 / h as f32;
+        for (x, o) in row.iter_mut().enumerate() {
+            *o += sample_bilinear(sum, w0, h0, (x as f32 + 0.5) * w0 as f32 / w as f32, fy);
         }
     });
 }
@@ -1984,28 +2102,40 @@ fn dof(src: &[V3], dst: &mut [V3], depth: &[f32], w: usize, h: usize, focus: f32
     const TAPS: usize = 20;
     let max_r = radius.min(10.0);
     let coc = |z: f32| if z.is_finite() { (radius * (1.0 - focus / z).abs()).min(max_r) } else { max_r };
+    // per-pixel circle of confusion once (one division per pixel, not one per tap)
+    let mut cocs = vec![0.0f32; w * h];
+    par_rows(&mut cocs, w, |y, row| {
+        for (o, &z) in row.iter_mut().zip(&depth[y * w..]) {
+            *o = coc(z);
+        }
+    });
+    let cocs = &cocs;
+    // golden-angle disk: unit offsets (x, y-with-pixel-aspect) and radii, computed once per frame
+    let taps: [(f32, f32, f32); TAPS] = std::array::from_fn(|k| {
+        let r = ((k as f32 + 0.5) / TAPS as f32).sqrt();
+        let a = k as f32 * 2.399_963;
+        (a.cos() * r, a.sin() * r / pa.max(0.25), r)
+    });
     par_rows(dst, w, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let i = y * w + x;
             let z0 = depth[i];
-            let c0 = coc(z0);
+            let c0 = cocs[i];
             if c0 < 0.4 {
                 *o = src[i];
                 continue;
             }
             let (mut acc, mut wsum) = (src[i], 1.0);
-            for k in 0..TAPS {
-                let r = ((k as f32 + 0.5) / TAPS as f32).sqrt();
-                let a = k as f32 * 2.399_963;
+            for &(tx, ty, r) in &taps {
                 let d = r * c0;
-                let sx = x as f32 + a.cos() * d;
-                let sy = y as f32 + a.sin() * d / pa.max(0.25);
+                let sx = x as f32 + tx * c0;
+                let sy = y as f32 + ty * c0;
                 if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
                     continue;
                 }
                 let q = sy as usize * w + sx as usize;
                 let zq = depth[q];
-                let wt = if zq + 1e-3 < z0 { (coc(zq) - d + 0.5).clamp(0.0, 1.0) } else { 1.0 };
+                let wt = if zq + 1e-3 < z0 { (cocs[q] - d + 0.5).clamp(0.0, 1.0) } else { 1.0 };
                 acc += src[q] * wt;
                 wsum += wt;
             }
