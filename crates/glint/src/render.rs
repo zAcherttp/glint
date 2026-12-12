@@ -25,23 +25,37 @@ pub fn par_rows<T: Send>(buf: &mut [T], w: usize, f: impl Fn(usize, &mut [T]) + 
         }
         return;
     }
-    const RPC: usize = 4; // rows per chunk
-    let mut buckets: Vec<Vec<(usize, &mut [T])>> = (0..n).map(|_| Vec::new()).collect();
-    for (i, ch) in buf.chunks_mut(w * RPC).enumerate() {
-        buckets[i % n].push((i * RPC, ch));
-    }
-    let f = &f;
-    std::thread::scope(|s| {
-        for b in buckets {
-            s.spawn(move || {
-                for (y0, ch) in b {
-                    for (k, row) in ch.chunks_mut(w).enumerate() {
-                        f(y0 + k, row);
-                    }
-                }
-            });
+    const RPC: usize = 2; // rows per task
+    let tasks = h.div_ceil(RPC);
+    let base = SendPtr(buf.as_mut_ptr());
+    let len = buf.len();
+    crate::pool::global().run(tasks, &|t| {
+        let y0 = t * RPC;
+        let y1 = ((t + 1) * RPC).min(h);
+        let (s, e) = (y0 * w, (y1 * w).min(len));
+        // SAFETY: tasks cover disjoint row ranges of `buf`, which stays mutably borrowed until `run` returns.
+        let chunk = unsafe { std::slice::from_raw_parts_mut(base.get().add(s), e - s) };
+        for (k, row) in chunk.chunks_mut(w).enumerate() {
+            f(y0 + k, row);
         }
     });
+}
+
+struct SendPtr<T>(*mut T);
+impl<T> Clone for SendPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for SendPtr<T> {}
+// SAFETY: only used to hand disjoint sub-slices to pool tasks.
+unsafe impl<T> Send for SendPtr<T> {}
+unsafe impl<T> Sync for SendPtr<T> {}
+impl<T> SendPtr<T> {
+    #[inline]
+    fn get(self) -> *mut T {
+        self.0
+    }
 }
 
 // ---------- rasteriser core ----------
@@ -162,6 +176,8 @@ pub struct Renderer {
     aogi: Vec<(f32, V3)>,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
+    shadow_maps: Vec<Option<ShadowMap>>,
+    shadow_keys: Vec<u64>,
     lit: Vec<V3>,
     hist: Vec<V3>,
     hist_next: Vec<V3>,
@@ -186,6 +202,8 @@ impl Renderer {
             aogi: Vec::new(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
+            shadow_maps: Vec::new(),
+            shadow_keys: Vec::new(),
             lit: Vec::new(),
             hist: Vec::new(),
             hist_next: Vec::new(),
@@ -257,11 +275,24 @@ impl Renderer {
 
         // 1. shadows
         let t0 = Instant::now();
-        let shadows: Vec<Option<ShadowMap>> = fe
-            .lights
-            .iter()
-            .map(|l| if l.shadow && l.kind != LightKind::Point { Some(build_shadow(scene, &fe, l.dir)) } else { None })
-            .collect();
+        // shadow maps are rebuilt only when a caster or the light moved
+        let mut shadows = std::mem::take(&mut self.shadow_maps);
+        shadows.resize_with(fe.lights.len(), || None);
+        self.shadow_keys.resize(fe.lights.len(), 0);
+        let casters = caster_key(scene, &fe);
+        for (i, l) in fe.lights.iter().enumerate() {
+            if !l.shadow || l.kind == LightKind::Point {
+                shadows[i] = None;
+                continue;
+            }
+            let key = hash2(casters, hash2(l.dir.x.to_bits() ^ l.dir.y.to_bits().rotate_left(11), l.dir.z.to_bits()))
+                as u64
+                | 1;
+            if shadows[i].is_none() || self.shadow_keys[i] != key {
+                shadows[i] = Some(build_shadow(scene, &fe, l.dir));
+                self.shadow_keys[i] = key;
+            }
+        }
         self.times.shadow = ms(t0);
 
         // 2. raster
@@ -388,6 +419,7 @@ impl Renderer {
         }
         grade(&self.hdr, &mut self.out, w, h, cfg, self.pixel_aspect, self.frame);
         self.times.post = ms(t0);
+        self.shadow_maps = shadows;
         self.frame = self.frame.wrapping_add(1);
     }
 
@@ -1292,4 +1324,18 @@ fn sky_color(scene: &Scene, fe: &FrameEval, rd: V3) -> V3 {
         }
     }
     c
+}
+
+/// Hash of every shadow caster's transform (shadow maps are reused while it is unchanged).
+fn caster_key(scene: &Scene, fe: &FrameEval) -> u32 {
+    let mut h = 0x9e37_79b9u32;
+    for (i, n) in scene.nodes.iter().enumerate() {
+        if !n.visible || !n.cast_shadow {
+            continue;
+        }
+        for v in fe.world[i].m.iter() {
+            h = hash2(h, v.to_bits());
+        }
+    }
+    h
 }

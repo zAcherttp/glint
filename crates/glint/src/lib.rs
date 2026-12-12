@@ -31,6 +31,7 @@ pub mod glintfile;
 pub mod glyph;
 pub mod math;
 pub mod png;
+pub mod pool;
 pub mod present;
 pub mod render;
 pub mod scene;
