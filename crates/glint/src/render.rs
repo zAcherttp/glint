@@ -425,6 +425,13 @@ impl Renderer {
         self.hdr.copy_from_slice(&self.hist);
         self.step_particles(scene, &fe, t, dt);
         self.draw_particles(scene, &vp);
+        if scene.camera.aperture > 0.0 {
+            let focus = scene.camera.focus.unwrap_or_else(|| (fe.target - fe.eye).len()).max(0.01);
+            let radius = scene.camera.aperture * h as f32 / 100.0;
+            dof(&self.hdr, &mut self.hist_next, &self.g.depth, w, h, focus, radius, self.pixel_aspect);
+            // hist_next is free scratch here: TAA refills it next frame
+            std::mem::swap(&mut self.hdr, &mut self.hist_next);
+        }
         let exposure = cfg.exposure;
         for c in self.hdr.iter_mut() {
             *c *= exposure;
@@ -1491,4 +1498,43 @@ fn caster_key(scene: &Scene, fe: &FrameEval) -> u32 {
         }
     }
     h
+}
+
+/// Depth of field as a gather: each pixel averages a golden-angle disk sized by its own circle of
+/// confusion. Taps nearer than the centre only count where their own blur reaches it, so a sharp
+/// subject does not smear over a blurred background. (Blurred foreground does not spill onto sharp
+/// pixels behind it; fine at terminal resolution.)
+#[allow(clippy::too_many_arguments)]
+fn dof(src: &[V3], dst: &mut [V3], depth: &[f32], w: usize, h: usize, focus: f32, radius: f32, pa: f32) {
+    const TAPS: usize = 20;
+    let max_r = radius.min(10.0);
+    let coc = |z: f32| if z.is_finite() { (radius * (1.0 - focus / z).abs()).min(max_r) } else { max_r };
+    par_rows(dst, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let z0 = depth[i];
+            let c0 = coc(z0);
+            if c0 < 0.4 {
+                *o = src[i];
+                continue;
+            }
+            let (mut acc, mut wsum) = (src[i], 1.0);
+            for k in 0..TAPS {
+                let r = ((k as f32 + 0.5) / TAPS as f32).sqrt();
+                let a = k as f32 * 2.399_963;
+                let d = r * c0;
+                let sx = x as f32 + a.cos() * d;
+                let sy = y as f32 + a.sin() * d / pa.max(0.25);
+                if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+                    continue;
+                }
+                let q = sy as usize * w + sx as usize;
+                let zq = depth[q];
+                let wt = if zq + 1e-3 < z0 { (coc(zq) - d + 0.5).clamp(0.0, 1.0) } else { 1.0 };
+                acc += src[q] * wt;
+                wsum += wt;
+            }
+            *o = acc / wsum;
+        }
+    });
 }

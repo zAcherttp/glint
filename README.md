@@ -25,6 +25,22 @@ glint list
 
 Any key exits.
 
+## As a real screensaver
+
+tmux, after 10 idle minutes (any key returns to your session):
+
+```
+set -g lock-after-time 600
+set -g lock-command "glint katana neon --cycle 120"
+```
+
+zsh, when the prompt sits idle:
+
+```
+TMOUT=600
+TRAPALRM() { glint katana neon --cycle 120 }
+```
+
 ## Make your own
 
 **No code:** `glint new mine`, then run `glint presets/mine` and edit `presets/mine/mine.glint`. The running

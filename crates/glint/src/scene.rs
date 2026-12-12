@@ -228,6 +228,10 @@ pub struct Camera {
     pub up: V3,
     pub near: f32,
     pub far: f32,
+    /// depth of field: blur radius in pixels (per 100 px of image height) for objects at infinity; 0 = off
+    pub aperture: f32,
+    /// focus distance along the view axis; None = distance to the target
+    pub focus: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +487,8 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         up: c.v("up", V3::Y),
         near: c.f("near", 0.05),
         far: c.f("far", 100.0),
+        aperture: c.f("aperture", 0.0).max(0.0),
+        focus: c.get("focus").and_then(Val::num),
     };
 
     let mut materials = vec![Material::default_grey()];

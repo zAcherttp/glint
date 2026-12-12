@@ -29,6 +29,7 @@ fog         = #0d0f14
 fog_density = 0.004
 
 [camera]
+aperture = 2
 fov      = 38
 eye      = 0 1.6 5.2
 eye.anim = orbit(0.01, 0 1 0)

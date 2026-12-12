@@ -55,7 +55,8 @@ Volumetric light (god rays through the shadow maps): `volume_density` (0=off), `
 `volume_far`, `volume_steps`.
 
 ### `[camera]`
-`fov`, `eye`, `target`, `up`, `near`, `far`, plus animation keys (below).
+`fov`, `eye`, `target`, `up`, `near`, `far`, `aperture` (depth of field: blur radius in pixels per 100 px of
+image height for objects at infinity, 0=off), `focus` (focus distance; default: distance to `target`), plus animation keys (below).
 
 ### `[material <name>]`
 `base`, `metallic`, `roughness`, `emissive`, `emissive_strength`, `pattern` (procedural detail, see below),

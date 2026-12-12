@@ -4,6 +4,7 @@
 - Engine (`glintfx`): CPU raster G-buffer, GGX, softbox/point/spot/directional lights, emissive proxies,
   shadow maps, SSAO, SSGI, TAA, particles, bloom, AgX/ACES, half-block/braille/halftone/ASCII output.
 - `.glint` preset format with animation tracks, procedural patterns and geometry builders; hot reload.
+- Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
 - Fix: narrow spot lights never reached full strength (penumbra was a fixed 0.05 in cosine).
 - Signed-distance metaballs, thin glass (`transmission`), volumetric god rays, sky background, quad mode.
