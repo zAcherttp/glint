@@ -99,13 +99,13 @@ katana costs about the same as a cube.
 Screen-space additive sprites (1-2 px) after TAA, before bloom, so embers glow. `stretch` draws a streak back
 along the velocity (rain).
 
-### 3.6b Screen-space reflections
+### 3.8a Screen-space reflections
 For surfaces under roughness 0.6: the mirror ray, its normal tilted by a random cosine direction scaled by
 roughness^2, is marched 20 quadratic steps through the depth buffer, refined by bisection, and the hit is read
 from last frame's image at its reprojected position. Confidence fades at screen edges, ray end and with
 roughness; the shader blends the hit over the sky reflection. TAA averages the jittered rays into glossy blur.
 
-### 3.6c Implicit surfaces, glass, sky, volume
+### 3.8b Implicit surfaces, glass, sky, volume
 - SDF metaballs are ray-marched (sphere tracing inside their bounding box) and written into the same G-buffer,
   so they get every lighting effect.
 - Thin glass (`transmission`) has its own G-buffer; after lighting it is composited over what is behind it
