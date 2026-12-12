@@ -5,6 +5,8 @@
 const QUAD = [' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█'];
 const QUAD_MASK = new Map(QUAD.map((c, i) => [c.codePointAt(0), i]));
 
+// opts.mode / opts.ramp: optional <select>s whose values become `render:mode=` / `render:ramp=` overrides
+// ("" keeps the preset's own); the ramp only applies in ascii mode.
 export async function start(canvas, select, opts = {}) {
   const cellW = opts.cellW ?? 8;
   const cellH = opts.cellH ?? 16;
@@ -31,7 +33,17 @@ export async function start(canvas, select, opts = {}) {
     canvas.height = rows * cellH;
     ctx.font = `${cellH - 2}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textBaseline = 'top';
-    x.glint_load(i, cols, rows);
+    const sets = [];
+    const mode = opts.mode?.value;
+    if (mode) sets.push(`render:mode=${mode}`);
+    if (opts.ramp) {
+      opts.ramp.disabled = mode !== 'ascii';
+      if (mode === 'ascii' && opts.ramp.value) sets.push(`render:ramp=${opts.ramp.value}`);
+    }
+    const bytes = new TextEncoder().encode(sets.join('\n'));
+    const p = x.glint_input(bytes.length);
+    new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+    x.glint_load_set(i, cols, rows, bytes.length);
     t0 = performance.now();
     last = t0;
   }
@@ -68,6 +80,7 @@ export async function start(canvas, select, opts = {}) {
   }
 
   select.addEventListener('change', () => load(+select.value));
+  for (const s of [opts.mode, opts.ramp]) s?.addEventListener('change', () => load(preset));
   let resizeTimer = 0;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);

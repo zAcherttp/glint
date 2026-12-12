@@ -39,6 +39,7 @@ pub mod pool;
 pub mod present;
 pub mod render;
 pub mod scene;
+pub mod shapes;
 
 mod app;
 

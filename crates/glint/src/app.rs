@@ -341,6 +341,26 @@ pub fn preview_rgb_sized(cells: &[Cell], cols: usize, rows: usize, CW: usize, CH
                         }
                     }
                 }
+            } else if let Some((_, cov)) = crate::shapes::SHAPES.iter().find(|s| s.0 == c.ch && c.ch != ' ') {
+                // no bitmap, but a shape vector: each pixel stippled with the coverage of its nearest circle
+                const B4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+                for y in 0..CH {
+                    for x in 0..CW {
+                        let (u, v) = ((x as f32 + 0.5) / CW as f32, (y as f32 + 0.5) / CH as f32);
+                        let k = (0..6)
+                            .min_by(|&a, &b| {
+                                let d = |i: usize| {
+                                    let (cu, cv) = crate::shapes::SHAPE_CIRCLES[i];
+                                    (u - cu).powi(2) + ((v - cv) * 2.0).powi(2)
+                                };
+                                d(a).total_cmp(&d(b))
+                            })
+                            .unwrap_or(0);
+                        if (B4[(y * 4 / CH.max(1)) % 4][(x * 4 / CW.max(1)) % 4] as f32 + 0.5) / 16.0 < cov[k] * 1.6 {
+                            put(cx * CW + x, cy * CH + y, c.fg);
+                        }
+                    }
+                }
             } else if c.ch != ' ' {
                 // no bitmap: an ordered stipple with the character's ink coverage (shade blocks, long ramp)
                 const B4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];

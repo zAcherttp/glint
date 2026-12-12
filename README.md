@@ -81,10 +81,11 @@ Full example: [crates/glint/examples/ring.rs](crates/glint/examples/ring.rs)
 | `glint record PRESET out.cast` | asciinema recording of the real escape stream (`asciinema play out.cast`) |
 | `glint bench PRESET` | per-stage timings |
 
-Flags: `--mode half|quad|braille|halftone|ascii`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
+Flags: `--mode half|quad|braille|halftone|ascii|shape`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
 `--size COLSxROWS`, `--stats`, `--cycle SECONDS`, `--time-scale X`, and `--set SECTION:KEY=VALUE` (repeatable) to
 override any preset key without editing the file: `glint orbs --set render:ssr=1 --set "material gold:base=#20ff40"`.
-ASCII mode takes a character ramp: `glint aurora --mode ascii --set render:ramp=blocks` (also `short`, `long`, or
+`--mode shape` picks each ASCII character by the shape of the light in its cell, not only its brightness
+(method from [Alex Harri's ASCII rendering article](https://alexharri.com/blog/ascii-rendering)). ASCII mode takes a character ramp: `glint aurora --mode ascii --set render:ramp=blocks` (also `short`, `long`, or
 your own, darkest first: `--set 'render:ramp=" .oO@"'`).
 
 ## In the browser

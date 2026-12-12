@@ -155,7 +155,8 @@ undo in reverse order. Presets with a fixed `scale` skip it. The glyph stage ups
 | `quad` | 2x2 | quadrant blocks, 2 colours per cell picked by 2-means |
 | `braille` | 2x4 | two-colour fit per cell (2-means on luma): dots carry the bright cluster, the cell background the dark one. Highest detail. |
 | `halftone` | 2x4 | braille with a 45 degree clustered-dot screen threshold, which gives printed halftone dots |
-| `ascii` | 1x1 | luminance ramp, coloured fg |
+| `ascii` | 1x1 | luminance ramp (`ramp`: standard, short, long, blocks or a literal), coloured fg |
+| `shape` | 2x3 | six staggered circles per cell (5 bilinear taps each) give a lightness vector; contrast `v = m·(v/m)^shape_contrast` with `m` the cell's max; nearest printable glyph by squared distance to its coverage vector (per-circle normalised over all glyphs; table in `shapes.rs`, from `tools/shape_table.py`) |
 
 Dither (`dither`, for the `levels` posterize and the ASCII ramp): 4x4 Bayer (stable over time, so the diff stays
 small), the rotated clustered-dot halftone screen (`halftone_angle`, `halftone_cell`), or none.
@@ -221,7 +222,7 @@ glint snap <preset> out.png --t 3.5   render one frame to an image (debug / thum
 glint record <preset> out.gif         animated GIF of the terminal output
 glint bench <preset>       render N frames offscreen, print ms per stage
 
-flags: --fps 30 --mode half|quad|braille|halftone|ascii --color truecolor|256|16
+flags: --fps 30 --mode half|quad|braille|halftone|ascii|shape --color truecolor|256|16
        --scale auto|0.5..1 --size 200x60 --cycle 60s --stats --seed N
 ```
 

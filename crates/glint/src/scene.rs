@@ -370,6 +370,8 @@ pub enum Mode {
     Braille,
     Halftone,
     Ascii,
+    /// ASCII picked by shape: six sampling circles per cell matched against the glyphs' own coverage
+    Shape,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -426,6 +428,8 @@ pub struct RenderCfg {
     pub levels: f32,
     /// ASCII-mode characters, darkest (usually a space) to brightest
     pub ramp: Vec<char>,
+    /// shape mode: exponent that crushes a cell's darker circles relative to its brightest (1 = off)
+    pub shape_contrast: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -557,6 +561,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         "braille" => Mode::Braille,
         "halftone" => Mode::Halftone,
         "ascii" => Mode::Ascii,
+        "shape" => Mode::Shape,
         "half" => Mode::Half,
         "quad" => Mode::Quad,
         other => {
@@ -608,6 +613,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
             _ => None,
         }
         .unwrap_or_else(|| crate::glyph::ramp(r.w("ramp", "standard"))),
+        shape_contrast: r.f("shape_contrast", 2.0).clamp(1.0, 8.0),
     };
 
     let bg = e.c("background", V3::splat(0.003));

@@ -25,6 +25,7 @@ pub fn cell_pixels(mode: Mode) -> (usize, usize, f32) {
         Mode::Quad => (2, 2, 2.0),
         Mode::Braille | Mode::Halftone => (2, 4, 1.0),
         Mode::Ascii => (1, 1, 2.0),
+        Mode::Shape => (2, 3, 4.0 / 3.0),
     }
 }
 
@@ -148,6 +149,15 @@ impl Glypher {
             let b = src[y1 * sw + x0].lerp(src[y1 * sw + x1], tx);
             a.lerp(b, ty)
         };
+        // continuous sample in grid pixel units (0..gw, 0..gh), bilinear on the source
+        let at = |gx: f32, gy: f32| -> V3 {
+            let fx = (gx * sw as f32 / gw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+            let fy = (gy * sh as f32 / gh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+            let (x0, y0) = (fx as usize, fy as usize);
+            let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+            let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+            src[y0 * sw + x0].lerp(src[y0 * sw + x1], tx).lerp(src[y1 * sw + x0].lerp(src[y1 * sw + x1], tx), ty)
+        };
         let depth = cfg.color;
         let bg8 = quant(bg, depth, 0.5);
         // threshold for the brightness `levels` (and ASCII ramp) dither
@@ -237,6 +247,40 @@ impl Glypher {
                             let gain = (target.max(ml) / ml).min(1.0 / mean.max_c().max(1e-4)).max(1.0);
                             let fg = quant(mean * gain.min(2.5), depth, 0.5);
                             Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg, bg: bg8 }
+                        }
+                    }
+                    Mode::Shape => {
+                        // after alexharri.com/blog/ascii-rendering: lightness in six staggered circles,
+                        // contrast-enhanced, then the glyph whose coverage vector is nearest
+                        let (r, bl) = (crate::shapes::SHAPE_RADIUS * 0.55, bg.luma());
+                        let mut v = [0.0f32; 6];
+                        let mut sum = V3::ZERO;
+                        for (k, &(u, w)) in crate::shapes::SHAPE_CIRCLES.iter().enumerate() {
+                            let (gx, gy) = ((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0);
+                            let (dx, dy) = (r * 2.0, r * 1.5);
+                            let c = (at(gx, gy) * 2.0
+                                + at(gx - dx, gy)
+                                + at(gx + dx, gy)
+                                + at(gx, gy - dy)
+                                + at(gx, gy + dy))
+                                * (1.0 / 6.0);
+                            sum += c;
+                            v[k] = ((c.luma() - bl) / (1.0 - bl)).clamp(0.0, 1.0).powf(0.8);
+                        }
+                        let m = v.iter().fold(0.0f32, |a, &b| a.max(b));
+                        if m > 1e-4 && cfg.shape_contrast > 1.0 {
+                            for x in v.iter_mut() {
+                                *x = m * (*x / m).powf(cfg.shape_contrast);
+                            }
+                        }
+                        let ch = shape_match(&v);
+                        if ch == ' ' {
+                            Cell { ch: ' ', fg: bg8, bg: bg8 }
+                        } else {
+                            let c = sum * (1.0 / 6.0);
+                            let ml = c.max_c().max(1e-4);
+                            let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, m).max(0.4), depth, 0.5);
+                            Cell { ch, fg, bg: bg8 }
                         }
                     }
                     Mode::Ascii => {
@@ -395,4 +439,27 @@ pub fn ink(ch: char) -> f32 {
         '█' => 1.0,
         c => RAMP_LONG.chars().position(|r| r == c).map_or(0.45, |i| 0.08 + 0.5 * i as f32 / 69.0),
     }
+}
+
+/// The printable ASCII glyph whose (per-circle normalised) coverage is nearest to `v` (lightness 0..1).
+pub fn shape_match(v: &[f32; 6]) -> char {
+    static NORM: std::sync::OnceLock<Vec<(char, [f32; 6])>> = std::sync::OnceLock::new();
+    let table = NORM.get_or_init(|| {
+        let shapes = &crate::shapes::SHAPES;
+        let mut mx = [1e-6f32; 6];
+        for (_, s) in shapes {
+            for k in 0..6 {
+                mx[k] = mx[k].max(s[k]);
+            }
+        }
+        shapes.iter().map(|(c, s)| (*c, std::array::from_fn(|k| s[k] / mx[k]))).collect()
+    });
+    let mut best = (' ', f32::MAX);
+    for (c, s) in table {
+        let d: f32 = (0..6).map(|k| (s[k] - v[k]) * (s[k] - v[k])).sum();
+        if d < best.1 {
+            best = (*c, d);
+        }
+    }
+    best.0
 }
