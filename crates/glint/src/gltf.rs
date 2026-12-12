@@ -62,7 +62,7 @@ impl Json {
 pub fn parse_json(src: &str) -> Result<Json, String> {
     let b = src.as_bytes();
     let mut i = 0;
-    let v = value(b, &mut i)?;
+    let v = value(b, &mut i, 0)?;
     skip_ws(b, &mut i);
     if i != b.len() {
         return Err(format!("json: trailing data at byte {i}"));
@@ -76,7 +76,10 @@ fn skip_ws(b: &[u8], i: &mut usize) {
     }
 }
 
-fn value(b: &[u8], i: &mut usize) -> Result<Json, String> {
+fn value(b: &[u8], i: &mut usize, depth: usize) -> Result<Json, String> {
+    if depth > 128 {
+        return Err("json: nested too deeply".into());
+    }
     skip_ws(b, i);
     let err = |i: usize| format!("json: unexpected input at byte {i}");
     match b.get(*i) {
@@ -89,13 +92,13 @@ fn value(b: &[u8], i: &mut usize) -> Result<Json, String> {
                     *i += 1;
                     return Ok(Json::Obj(kv));
                 }
-                let Json::Str(k) = value(b, i)? else { return Err(err(*i)) };
+                let Json::Str(k) = value(b, i, depth + 1)? else { return Err(err(*i)) };
                 skip_ws(b, i);
                 if b.get(*i) != Some(&b':') {
                     return Err(err(*i));
                 }
                 *i += 1;
-                kv.push((k, value(b, i)?));
+                kv.push((k, value(b, i, depth + 1)?));
                 skip_ws(b, i);
                 match b.get(*i) {
                     Some(b',') => *i += 1,
@@ -113,7 +116,7 @@ fn value(b: &[u8], i: &mut usize) -> Result<Json, String> {
                     *i += 1;
                     return Ok(Json::Arr(a));
                 }
-                a.push(value(b, i)?);
+                a.push(value(b, i, depth + 1)?);
                 skip_ws(b, i);
                 match b.get(*i) {
                     Some(b',') => *i += 1,
@@ -271,6 +274,9 @@ impl Doc {
             c => return Err(format!("gltf: unsupported component type {c}")),
         };
         let Some(bv_i) = acc.get("bufferView").and_then(Json::idx) else {
+            if count > 1 << 24 {
+                return Err("gltf: accessor too large".into());
+            }
             return Ok(vec![0.0; count * width]); // sparse/zero accessor: all zeros
         };
         let bv = self.json.get("bufferViews").and_then(|x| x.at(bv_i)).ok_or("gltf: bad bufferView")?;
@@ -279,6 +285,14 @@ impl Doc {
             + acc.get("byteOffset").and_then(Json::idx).unwrap_or(0);
         let stride = bv.get("byteStride").and_then(Json::idx).unwrap_or(comps * csize);
         let norm = acc.get("normalized") == Some(&Json::Bool(true));
+        // check the extent before allocating: `count` comes from the file
+        let last =
+            count.checked_sub(1).map(|n| n.checked_mul(stride).and_then(|x| x.checked_add(base + comps * csize)));
+        if let Some(end) = last {
+            if end.is_none_or(|e| e > buf.len()) {
+                return Err("gltf: accessor past end of buffer".into());
+            }
+        }
         let mut out = Vec::with_capacity(count * width);
         for e in 0..count {
             for c in 0..width {
@@ -492,6 +506,23 @@ mod tests {
         assert_eq!(j.get("a").unwrap().at(1).unwrap().num(), Some(-25.0));
         assert_eq!(j.get("s").unwrap().str(), Some("x\"éy"));
         assert!(parse_json("[1,]x").is_err());
+    }
+
+    #[test]
+    fn hostile_input_is_an_error_not_a_crash() {
+        assert!(parse_json(&"[".repeat(100_000)).is_err());
+        // a huge count must fail on the bounds check, before any allocation
+        let doc = Doc {
+            json: parse_json(
+                r#"{"accessors":[{"bufferView":0,"componentType":5126,"count":4000000000000,"type":"VEC3"},
+                               {"componentType":5126,"count":4000000000000,"type":"VEC3"}],
+                   "bufferViews":[{"buffer":0,"byteLength":12}]}"#,
+            )
+            .unwrap(),
+            buffers: vec![vec![0; 12]],
+        };
+        assert!(doc.floats(0, 3).is_err());
+        assert!(doc.floats(1, 3).is_err());
     }
 
     #[test]
