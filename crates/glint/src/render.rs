@@ -764,7 +764,7 @@ impl Renderer {
                 let r = |yy: usize| &ycc[yy * w..(yy + 1) * w];
                 let rows = [r(y.saturating_sub(1)), r(y), r((y + 1).min(h - 1))];
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = taa(lit, rows, hist, g, &pvp, w, h, x, y);
+                    *o = taa(lit, rows, hist, g, &pvp, jitter, w, h, x, y);
                 }
             });
             std::mem::swap(&mut self.hist, &mut self.hist_next);
@@ -1788,7 +1788,18 @@ fn sample_bilinear(buf: &[V3], w: usize, h: usize, x: f32, y: f32) -> V3 {
 /// `ycc` is `lit` converted to YCoCg once per pixel (the 3x3 box below would otherwise convert each pixel nine
 /// times); `rows` are its rows y-1, y, y+1, clamped at the image edge.
 #[allow(clippy::too_many_arguments)]
-fn taa(lit: &[V3], rows: [&[V3]; 3], hist: &[V3], g: &GBuf, pvp: &Mat4, w: usize, h: usize, x: usize, y: usize) -> V3 {
+fn taa(
+    lit: &[V3],
+    rows: [&[V3]; 3],
+    hist: &[V3],
+    g: &GBuf,
+    pvp: &Mat4,
+    jit: (f32, f32),
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+) -> V3 {
     let i = y * w + x;
     let cur = lit[i];
     let (mut mn, mut mx) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
@@ -1811,7 +1822,10 @@ fn taa(lit: &[V3], rows: [&[V3]; 3], hist: &[V3], g: &GBuf, pvp: &Mat4, w: usize
         (x as f32 + 0.5, y as f32 + 0.5)
     } else {
         match to_screen(pvp, g.prev[i], w, h) {
-            Some((sx, sy, _)) => (sx, sy),
+            // the rasteriser shifted geometry by +jit, so this pixel holds the surface seen at (centre - jit);
+            // its reprojection lands at that point's old position, and history must be read at the old position
+            // of the pixel centre itself, or the whole image wobbles by the jitter every frame
+            Some((sx, sy, _)) => (sx + jit.0, sy + jit.1),
             None => return cur,
         }
     };
