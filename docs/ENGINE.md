@@ -37,8 +37,13 @@ Isolate all OS-touching code in one module (`platform`) so the rest is pure math
 ## 3. Frame pipeline
 
 ```
-update -> raster (G-buffer) -> shadows -> lighting -> AO -> GI -> TAA -> post -> glyph -> present
+update -> shadows (cached) -> raster (G-buffer) -> SDF march -> glass raster -> AO + GI -> SSR
+  -> lighting -> sky -> glass composite -> volume (half res) -> TAA -> particles -> DOF -> bloom -> grade
+  -> glyph -> present
 ```
+
+The Rust reference implementation (`crates/glint/src/render.rs`) is the source of truth where this document
+and the code disagree; the golden images in `tests/golden/` pin its output.
 
 Internal resolution = output pixel grid x `scale` (dynamic, see 3.10).
 
@@ -57,7 +62,8 @@ katana costs about the same as a cube.
 - Sub-pixel jitter from Halton(2,3) per frame (feeds TAA).
 
 ### 3.3 Shadows
-- Each light with `shadow = on` gets a 256x256 depth map, rasterised with the same depth-only path.
+- Each light with `shadow = on` gets a 512x512 orthographic depth map fitted to the casters. Maps are rebuilt
+  only when a caster or the light moved (hash of transforms).
 - Lookup: 4-tap PCF on a per-pixel rotated disc (blue-noise index + frame), so TAA resolves it into soft shadows.
 
 ### 3.4 Lighting (deferred)
@@ -71,13 +77,12 @@ katana costs about the same as a cube.
 - Environment: analytic, no cubemaps. Ambient = L1 spherical harmonics (4 coefficients) built from the preset's
   sky colours; specular ambient = the same SH sampled along the reflection vector, blurred by roughness.
 
-### 3.5 Ambient occlusion: GTAO-lite
-- Half resolution, 2 directions x 4 steps, rotated per pixel and per frame, radius in world units.
-- Output also gives a bent normal used by GI below.
-- Accumulated by TAA, so 2 directions look like 16+.
+### 3.5 Ambient occlusion
+- 6 cosine-distributed samples per pixel in world space, projected into the depth buffer, re-randomised per
+  pixel and frame; radius in world units. TAA accumulates them.
 
 ### 3.6 Global illumination: one screen-space bounce + emissive proxies
-- Reuse the GTAO horizon march: where a step hits a surface, gather that surface's lit colour from the
+- Reuse the AO samples: where a sample is occluded by a surface, gather that surface's lit colour from the
   **previous frame's** lit buffer (reprojected). Weighted by cosine and visibility. That gives colour bleeding.
 - Off-screen fallback: SH ambient x AO.
 - Emissive proxies (3.4) cover the "glowing object lights the scene" case that SSGI misses.
@@ -85,14 +90,33 @@ katana costs about the same as a cube.
 
 ### 3.7 Temporal anti-aliasing / accumulation
 - Reproject with depth + previous view-projection.
-- Neighbourhood clamp in YCoCg (3x3 min/max) to stop ghosting.
-- Blend factor 0.1 (0.25 when motion is fast). Resets on resize.
+- Variance clip in YCoCg: history is clipped toward the centre of a mean +- 1.25 sigma box (inside the 3x3
+  min/max), which keeps hue and stops ghosting.
+- Blend factor 0.1, rising to 0.35 where the history had to move. Resets on resize.
 - This is what turns 1-sample AO, GI and shadows into smooth results.
 
 ### 3.8 Particles
-Screen-space additive sprites (1-2 px) after lighting, before bloom, so embers glow.
+Screen-space additive sprites (1-2 px) after TAA, before bloom, so embers glow. `stretch` draws a streak back
+along the velocity (rain).
+
+### 3.6b Screen-space reflections
+For surfaces under roughness 0.6: the mirror ray, its normal tilted by a random cosine direction scaled by
+roughness^2, is marched 20 quadratic steps through the depth buffer, refined by bisection, and the hit is read
+from last frame's image at its reprojected position. Confidence fades at screen edges, ray end and with
+roughness; the shader blends the hit over the sky reflection. TAA averages the jittered rays into glossy blur.
+
+### 3.6c Implicit surfaces, glass, sky, volume
+- SDF metaballs are ray-marched (sphere tracing inside their bounding box) and written into the same G-buffer,
+  so they get every lighting effect.
+- Thin glass (`transmission`) has its own G-buffer; after lighting it is composited over what is behind it
+  (tint, Fresnel reflection of the sky).
+- `sky_background` draws the analytic sky with sun discs behind the scene.
+- Volumetric light: height fog marched from the eye, shadow maps tested per step, Henyey-Greenstein phase. Done at
+  half resolution (one pixel of each 2x2 block, rotating per frame) and upsampled with depth-aware bilinear weights.
 
 ### 3.9 Post
+- Depth of field (optional): gather over a golden-angle disk sized by each pixel's circle of confusion;
+  nearer taps only count where their own blur reaches the pixel.
 - Bloom: threshold, 3-level downsample/upsample chain (tiny at this resolution).
 - Exposure, tonemap (AgX default, ACES optional), grade (lift / gamma / gain, saturation, contrast).
 - Vignette, film grain (static per frame or off; grain changes every cell, which costs bandwidth).
@@ -114,9 +138,11 @@ Dither: 8x8 Bayer (stable over time, so the diff stays small) or the halftone sc
 Colour depth profiles: `truecolor`, `256` (6x6x6 cube + greys, dithered), `16`.
 
 ### 3.12 Present
-- Keep last frame's cells `{glyph, fg, bg}`; emit only cells whose colour moved more than a threshold
-  (default ΔE about 2 in OKLab), so slow noise does not repaint the screen.
-- Cursor jumps only when a run is skipped; SGR state cached (no repeat colour codes).
+- Keep the cells as displayed; emit only cells whose glyph changed or whose colour moved more than a threshold
+  (3 per sRGB channel), so slow noise does not repaint the screen.
+- A colour within the threshold of the current pen is drawn with the pen (fewer SGR codes in gradients); fg and
+  bg share one SGR when both change.
+- Cursor moves only when a run is skipped: relative `CSI n C` on the same row, absolute `CSI y;x H` otherwise.
 - Wrap in synchronized output `ESC[?2026h ... ESC[?2026l` so the frame never tears.
 - One buffered `write()` per frame; frame pacing by sleep to the target fps.
 - Startup: alt screen `ESC[?1049h`, hide cursor `ESC[?25l`. Exit restores both, also on panic and Ctrl+C.
@@ -166,7 +192,8 @@ glint                      run the default preset (or cycle all)
 glint run <preset>         run a preset by name or path
 glint list                 list built-in + user presets (~/.config/glint/presets)
 glint new <name>           scaffold a preset folder
-glint snap <preset> out.ppm --t 3.5   render one frame to an image (debug / thumbnails)
+glint snap <preset> out.png --t 3.5   render one frame to an image (debug / thumbnails)
+glint record <preset> out.gif         animated GIF of the terminal output
 glint bench <preset>       render N frames offscreen, print ms per stage
 
 flags: --fps 30 --mode half|quad|braille|halftone|ascii --color truecolor|256|16
@@ -180,7 +207,7 @@ Screensaver behaviour: any key exits (once raw input exists), `--cycle` rotates 
 ```
 platform/   term size, raw mode, write, time, signals   (only OS-touching code)
 math/       vec, mat4, quat, simd helpers, noise, halton, blue noise
-geo/        mesh struct, builders, obj loader, (later) glb loader
+geo/        mesh struct, builders, OBJ loader; gltf/ glTF 2.0 loader with a minimal JSON parser
 scene/      nodes, materials, lights, camera, animation tracks, particles
 render/     raster, shadow, light, ao, gi, taa, post
 glyph/      modes, dither, colour quantise
