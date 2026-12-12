@@ -55,7 +55,7 @@ roughness = 0.3
 base      = #2a2b2f
 metallic  = 0.7
 roughness = 0.45
-pattern   = stripes(0.004, x)
+pattern   = noise(0.25, 0.2)
 
 [mesh plate]
 geometry = box(14, 10, 0.05)
