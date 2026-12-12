@@ -58,6 +58,6 @@ Engine
 ## v1.0 — Blood port
 - [ ] Port module by module (math, glintfile, geo, scene, render, glyph, present), pure code first
 - [ ] Platform layer: terminal size, raw mode, key input, time (the only OS-touching code)
-- [ ] Match `tests/golden/*.ppm` within tolerance, then benchmark against Rust
+- [ ] Match `tests/golden/*.ppm` within tolerance (spec: `tests/golden/README.md`), then benchmark against Rust
 - [ ] Effect-typed plugin API: a third-party preset/plugin cannot touch Fs or Net
 - [ ] Freeze `.glint` format v1
