@@ -317,6 +317,19 @@ impl Renderer {
                 }
             });
         }
+        if scene.env.sky_background {
+            let (g, fe) = (&self.g, &fe);
+            let basis = cam_basis(scene, fe, w as f32 / (h as f32 * self.pixel_aspect));
+            par_rows(&mut self.lit, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    if g.mat[y * w + x] == BG {
+                        let nx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+                        let ny = 1.0 - ((y as f32 + 0.5) / h as f32) * 2.0;
+                        *o = sky_color(scene, fe, (basis.fwd + basis.rx * nx + basis.uy * ny).norm());
+                    }
+                }
+            });
+        }
         if has_glass {
             let (g, gl, fe) = (&self.g, &self.gl, &fe);
             par_rows(&mut self.lit, w, |y, row| {
@@ -325,6 +338,16 @@ impl Renderer {
                     if gl.mat[i] != BG && gl.depth[i] < g.depth[i] {
                         *o = glass(scene, fe, gl, i, *o);
                     }
+                }
+            });
+        }
+        if scene.env.volume.density > 0.0 {
+            let (g, fe, sh) = (&self.g, &fe, &shadows);
+            let basis = cam_basis(scene, fe, w as f32 / (h as f32 * self.pixel_aspect));
+            let frame = self.frame;
+            par_rows(&mut self.lit, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = volume(scene, fe, sh, g, &basis, x, y, w, h, frame, *o);
                 }
             });
         }
@@ -1144,4 +1167,129 @@ fn glass(scene: &Scene, fe: &FrameEval, gl: &GBuf, i: usize, behind: V3) -> V3 {
         spec += ggx(n, v, ldir, rough, V3::splat(0.04)) * rad;
     }
     behind * (m.base * (m.transmission * (1.0 - f))) + spec + m.emissive * fe.strength[gl.mat[i] as usize]
+}
+
+/// Camera basis for ray generation: (forward, right * tan * aspect, up * tan).
+pub(crate) struct CamBasis {
+    fwd: V3,
+    rx: V3,
+    uy: V3,
+}
+
+fn cam_basis(scene: &Scene, fe: &FrameEval, aspect: f32) -> CamBasis {
+    let fwd = (fe.target - fe.eye).norm();
+    let mut right = fwd.cross(scene.camera.up);
+    if right.len() < 1e-6 {
+        right = fwd.cross(v3(1.0, 0.0, 0.0));
+    }
+    let right = right.norm();
+    let up = right.cross(fwd);
+    let th = (scene.camera.fov.to_radians() * 0.5).tan();
+    CamBasis { fwd, rx: right * (th * aspect), uy: up * th }
+}
+
+/// One shadow-map tap (no filtering): 1 = lit.
+#[inline]
+fn shadow_tap(sm: &ShadowMap, p: V3) -> f32 {
+    let cl = sm.vp.project(p);
+    let s = SHADOW_SIZE as f32;
+    let (x, y) = (((cl[0] * 0.5 + 0.5) * s) as i64, ((0.5 - cl[1] * 0.5) * s) as i64);
+    if x < 0 || y < 0 || x >= SHADOW_SIZE as i64 || y >= SHADOW_SIZE as i64 {
+        return 1.0;
+    }
+    let d = -sm.view.point(p).z;
+    if sm.depth[y as usize * SHADOW_SIZE + x as usize] >= d - sm.texel * 2.0 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Ray-march lit fog from the eye to the surface (or `far`), using shadow maps for light shafts.
+#[allow(clippy::too_many_arguments)]
+fn volume(
+    scene: &Scene,
+    fe: &FrameEval,
+    shadows: &[Option<ShadowMap>],
+    g: &GBuf,
+    b: &CamBasis,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    frame: u32,
+    lit: V3,
+) -> V3 {
+    let vol = &scene.env.volume;
+    let i = y * w + x;
+    let eye = fe.eye;
+    let (rd, dist) = if g.mat[i] == BG {
+        let nx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+        let ny = 1.0 - ((y as f32 + 0.5) / h as f32) * 2.0;
+        ((b.fwd + b.rx * nx + b.uy * ny).norm(), vol.far)
+    } else {
+        let d = g.pos[i] - eye;
+        let l = d.len();
+        (d / l.max(1e-6), l)
+    };
+    let steps = vol.steps;
+    let dt = dist / steps as f32;
+    let jitter = u01(hash2(i as u32, frame.wrapping_mul(7919)));
+    let gg = vol.anisotropy;
+    let phase = |c: f32| (1.0 - gg * gg) / (4.0 * PI * (1.0 + gg * gg - 2.0 * gg * c).max(1e-4).powf(1.5));
+    let mut trans = 1.0f32;
+    let mut scat = V3::ZERO;
+    for k in 0..steps {
+        let t = (k as f32 + jitter) * dt;
+        let p = eye + rd * t;
+        let dens = vol.density * (-(p.y - vol.height).max(0.0) * vol.falloff).exp();
+        if dens <= 1e-6 {
+            continue;
+        }
+        let mut li = V3::ZERO;
+        for (li_ix, l) in fe.lights.iter().enumerate() {
+            let (ldir, rad) = match l.kind {
+                LightKind::Directional => (-l.dir, l.radiance),
+                LightKind::Softbox | LightKind::Spot => {
+                    let d = l.pos - p;
+                    let dl = d.len();
+                    let win = (1.0 - (dl / l.range).powi(4)).clamp(0.0, 1.0).powi(2);
+                    (d / dl.max(1e-6), l.radiance * win)
+                }
+                LightKind::Point => {
+                    let d = l.pos - p;
+                    let d2 = d.dot(d);
+                    (d / d2.sqrt().max(1e-6), l.radiance / (d2 + l.soft * l.soft + 1e-3))
+                }
+            };
+            let vis = match &shadows[li_ix] {
+                Some(sm) => shadow_tap(sm, p),
+                None => 1.0,
+            };
+            if vis > 0.0 {
+                li += rad * (vis * phase(rd.dot(ldir)));
+            }
+        }
+        let st = (-dens * dt).exp();
+        // energy-conserving integration of in-scatter over the step
+        scat += vol.color * li * (trans * (1.0 - st));
+        trans *= st;
+        if trans < 0.01 {
+            break;
+        }
+    }
+    lit * trans + scat
+}
+
+/// Background sky: the environment gradient plus a soft disc for each directional light.
+fn sky_color(scene: &Scene, fe: &FrameEval, rd: V3) -> V3 {
+    let env = &scene.env;
+    let mut c = env.sky_raw(rd);
+    for l in &fe.lights {
+        if l.kind == LightKind::Directional {
+            let cs = rd.dot(-l.dir);
+            c += l.radiance * (smoothstep(0.9990, 0.9997, cs) * 4.0 + smoothstep(0.96, 1.0, cs).powi(6) * 0.25);
+        }
+    }
+    c
 }

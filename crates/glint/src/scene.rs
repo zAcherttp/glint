@@ -290,9 +290,20 @@ pub struct Env {
     pub ambient: f32,
     pub fog: V3,
     pub fog_density: f32,
+    pub volume: Volume,
+    /// draw the sky gradient (and sun discs) behind everything instead of the flat background
+    pub sky_background: bool,
 }
 
 impl Env {
+    pub fn sky_raw(&self, d: V3) -> V3 {
+        let y = d.y.clamp(-1.0, 1.0);
+        if y >= 0.0 {
+            self.sky_horizon.lerp(self.sky_top, y.sqrt())
+        } else {
+            self.sky_horizon.lerp(self.ground, (-y).sqrt())
+        }
+    }
     pub fn sky(&self, d: V3) -> V3 {
         let y = d.y.clamp(-1.0, 1.0);
         let c = if y >= 0.0 {
@@ -417,6 +428,16 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         ambient: e.f("ambient", 0.3),
         fog: e.c("fog", bg),
         fog_density: e.f("fog_density", 0.0),
+        sky_background: e.b("sky_background", false),
+        volume: Volume {
+            density: e.f("volume_density", 0.0),
+            color: e.c("volume_color", V3::ONE),
+            anisotropy: e.f("volume_anisotropy", 0.5).clamp(-0.95, 0.95),
+            height: e.f("volume_height", 1e4),
+            falloff: e.f("volume_falloff", 1.0),
+            far: e.f("volume_far", 30.0),
+            steps: e.f("volume_steps", 20.0).clamp(4.0, 96.0) as usize,
+        },
     };
 
     let camera = Camera {
@@ -925,4 +946,20 @@ impl SdfF {
         let t1 = f.x.min(f.y).min(f.z);
         (t1 > t0).then_some((t0, t1))
     }
+}
+
+/// Participating media: lit, shadowed fog (god rays). `density` 0 = off.
+#[derive(Clone, Debug)]
+pub struct Volume {
+    pub density: f32,
+    /// scattering colour (albedo of the medium)
+    pub color: V3,
+    /// Henyey-Greenstein g: > 0 scatters forward (bright when looking toward a light)
+    pub anisotropy: f32,
+    /// fog is full density below this height, thinning above it
+    pub height: f32,
+    pub falloff: f32,
+    /// march distance for background pixels
+    pub far: f32,
+    pub steps: usize,
 }
