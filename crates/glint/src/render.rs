@@ -192,6 +192,9 @@ pub struct Renderer {
     emit_acc: Vec<f32>,
     rng: Rng,
     pub times: Times,
+    /// cheaper sampling (half the AO/GI rays; TAA hides the extra noise). The live loop's frame-budget
+    /// governor sets it before it lowers the resolution.
+    pub lite: bool,
 }
 
 impl Renderer {
@@ -220,6 +223,7 @@ impl Renderer {
             emit_acc: Vec::new(),
             rng: Rng(12345),
             times: Times::default(),
+            lite: false,
         };
         r.resize(w, h, pixel_aspect);
         r
@@ -331,9 +335,14 @@ impl Renderer {
             let frame = self.frame;
             let radius = cfg.ao_radius;
             let do_ao = cfg.ao > 0.0;
+            let n = if self.lite { AO_SAMPLES / 2 } else { AO_SAMPLES };
             par_rows(&mut self.aogi, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = if do_ao || hv { ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame) } else { (1.0, V3::ZERO) };
+                    *o = if do_ao || hv {
+                        ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame, n)
+                    } else {
+                        (1.0, V3::ZERO)
+                    };
                 }
             });
         }
@@ -775,6 +784,7 @@ fn ao_gi(
     y: usize,
     radius: f32,
     frame: u32,
+    samples: usize,
 ) -> (f32, V3) {
     let i = y * w + x;
     if g.mat[i] == BG {
@@ -784,7 +794,7 @@ fn ao_gi(
     let mut rng = Rng(hash2(i as u32, frame.wrapping_mul(9781)));
     let mut occ = 0.0;
     let mut gi = V3::ZERO;
-    for _ in 0..AO_SAMPLES {
+    for _ in 0..samples {
         let d = cosine_dir(n, rng.next(), rng.next());
         let r3 = rng.next();
         let len = radius * (0.1 + 0.9 * r3 * r3);
@@ -808,7 +818,7 @@ fn ao_gi(
             }
         }
     }
-    (1.0 - occ / AO_SAMPLES as f32, gi * (2.0 / AO_SAMPLES as f32))
+    (1.0 - occ / samples as f32, gi * (2.0 / samples as f32))
 }
 
 /// Screen-space reflection: march the (roughness-jittered) mirror ray through the depth buffer and fetch

@@ -128,7 +128,10 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
 - Vignette, film grain (static per frame or off; grain changes every cell, which costs bandwidth).
 
 ### 3.10 Dynamic resolution
-Measure frame time; nudge `scale` between 0.5 and 1.0 to hold the fps target. The glyph stage upsamples bilinearly.
+Every 20 frames, compare the mean render time with the fps budget. Over 75%: first halve the AO/GI rays
+(`Renderer::lite`; TAA averages away the extra noise), then step `scale` down by 0.05 (floor 0.35). Under 40%:
+undo in reverse order. Presets with a fixed `scale` skip it. The glyph stage upsamples bilinearly. A still image
+(no cell changed for 2 s) drops to 2 fps and sends nothing.
 
 ### 3.11 Glyph stage (the "terminal look")
 

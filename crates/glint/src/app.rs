@@ -196,10 +196,19 @@ mod live {
             if scene.render.scale.is_none() && acc_n >= 20 {
                 let avg = acc_ms / acc_n as f32;
                 let old = scale;
+                // cheaper sampling goes first (TAA hides it), resolution second; restored in reverse
                 if avg > budget * 0.75 {
-                    scale = (scale - 0.05).max(0.35);
+                    if r.lite {
+                        scale = (scale - 0.05).max(0.35);
+                    } else {
+                        r.lite = true;
+                    }
                 } else if avg < budget * 0.4 {
-                    scale = (scale + 0.05).min(1.0);
+                    if scale < 1.0 {
+                        scale = (scale + 0.05).min(1.0);
+                    } else {
+                        r.lite = false;
+                    }
                 }
                 if (old - scale).abs() > 1e-3 {
                     r.reset();
