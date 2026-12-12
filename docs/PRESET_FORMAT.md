@@ -99,6 +99,8 @@ Functions: `sine(freq, amp)`, `pulse(freq, depth)`, `drift(freq, amp)`, `flicker
 ## Procedural patterns (material `pattern`)
 Cheap per-pixel functions on object-space position, so presets get detail without textures:
 `checker(scale)`, `stripes(scale, axis)`, `noise(scale, amount)`, `diamonds(scale, color2)`,
+`bands(axis, scale, color2, turbulence)` (colour bands along x/y/z or `r` = radius in XZ, wobbled by noise:
+gas giants, planetary rings, wood),
 `bricks(w, h, mortar_color)` (running bond on the object XY plane, per-brick tint),
 `caustics(scale, speed, color)` (animated water caustics on the object XZ plane, added as light and dimmed
 in the shadow of the first shadowed directional light), `spots(scale, cover, color2)` (noise blotches),

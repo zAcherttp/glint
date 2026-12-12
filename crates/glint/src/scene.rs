@@ -146,6 +146,13 @@ pub enum Pattern {
         scale: f32,
         cover: f32,
     },
+    /// banded colour along an axis (0-2 = x/y/z, 3 = radius in XZ), wobbled by noise: gas giants, rings, wood
+    Bands {
+        axis: usize,
+        scale: f32,
+        color2: V3,
+        turb: f32,
+    },
     /// animated water caustics on the object XZ plane, added as light: scale, speed, colour (x strength)
     Caustics {
         scale: f32,
@@ -396,6 +403,15 @@ fn parse_pattern(v: &Val, warn: &mut Vec<String>) -> Pattern {
         "stripes" => Pattern::Stripes { scale: n(0, 0.1), axis: axis_of(a.get(1)) },
         "noise" => Pattern::Noise { scale: n(0, 0.1), amount: n(1, 0.3) },
         "diamonds" => Pattern::Diamonds { scale: n(0, 0.05), color2: c(1, V3::splat(0.2)) },
+        "bands" => Pattern::Bands {
+            axis: match a.first().and_then(Val::word) {
+                Some("r") => 3,
+                _ => axis_of(a.first()),
+            },
+            scale: n(1, 0.1),
+            color2: c(2, V3::splat(0.2)),
+            turb: n(3, 0.3),
+        },
         "caustics" => Pattern::Caustics { scale: n(0, 0.5), speed: n(1, 0.5), color: c(2, V3::splat(0.6)) },
         "spots" => Pattern::Spots { scale: n(0, 0.1), cover: n(1, 0.4), color2: c(2, V3::ONE) },
         "puddles" => Pattern::Puddles { scale: n(0, 0.6), cover: n(1, 0.4) },

@@ -6,12 +6,13 @@
 - `.glint` preset format with animation tracks, procedural patterns and geometry builders; hot reload.
 - `glint record out.cast`: asciinema v2 recording of the real escape stream.
 - glTF 2.0 loader (`.glb`, `.gltf` with external or base64 buffers), dependency-free.
+- Pattern `bands` (axis or radial).
 - Patterns `caustics` (animated, shadowed by the sun) and `spots`.
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
 - Fix: narrow spot lights never reached full strength (penumbra was a fixed 0.05 in cosine).
 - Signed-distance metaballs, thin glass (`transmission`), volumetric god rays, sky background, quad mode.
 - Persistent worker pool; shadow maps cached while nothing moves.
-- CLI (`glint`): run, list, new, snap, record (GIF), bench. Presets: katana, orbs, lava, monolith, clockwork, neon, koi.
+- CLI (`glint`): run, list, new, snap, record (GIF), bench. Presets: katana, orbs, lava, monolith, clockwork, neon, koi, planet.
 - ANSI round-trip test: the presenter's diffed escape stream, replayed in a tiny VT emulator, must match the cells.
 - Golden-image conformance tests.

@@ -8,14 +8,16 @@ and filmic tonemapping, all on the CPU, drawn with half-blocks, quadrant blocks,
 <p align="center">
   <img src="docs/media/katana.gif" width="49%" alt="katana preset"> <img src="docs/media/neon.gif" width="49%" alt="neon preset">
   <img src="docs/media/koi.gif" width="49%" alt="koi preset"> <img src="docs/media/lava.gif" width="49%" alt="lava preset">
-  <img src="docs/media/monolith.gif" width="49%" alt="monolith preset"> <img src="docs/media/clockwork.gif" width="49%" alt="clockwork preset">
+  <img src="docs/media/monolith.gif" width="49%" alt="monolith preset"> <img src="docs/media/planet.gif" width="49%" alt="planet preset">
+  <img src="docs/media/clockwork.gif" width="49%" alt="clockwork preset">
 </p>
 
 Recorded with `glint record`, which draws the exact cells a terminal would show.
 
 Built-in presets: `katana` (blade, glowing collar, embers), `neon` (sign over a wet street in the rain),
 `koi` (fish circling over caustics in a sunlit pond), `lava` (metaballs in a glass lamp), `monolith` (beams
-through fog among standing stones), `clockwork` (meshing spoked gears), `orbs` (glossy spheres, GI colour bleed).
+through fog among standing stones), `clockwork` (meshing spoked gears), `planet` (ringed gas giant, ring shadows, a passing moon), `orbs`
+(glossy spheres, GI colour bleed).
 
 ```
 cargo install --path crates/glint-cli

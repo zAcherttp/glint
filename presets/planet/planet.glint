@@ -1,0 +1,102 @@
+# Planet: a ringed gas giant turning in sunlight. The rings throw a shadow band across the clouds and
+# the planet shadows the far side of the rings; a small moon swings past, stars come and go.
+
+[preset]
+name        = "planet"
+author      = "glint"
+description = "Ringed gas giant, ring shadows, passing moon, twinkling stars."
+version     = 1
+
+[render]
+mode            = half
+fps             = 30
+scale           = auto
+exposure        = 1.1
+tonemap         = agx
+bloom           = 0.2
+bloom_threshold = 1.6
+ao              = 0.4
+ao_radius       = 0.3
+gi              = 0.3
+contrast        = 1.12
+saturation      = 1.1
+vignette        = 0.45
+
+[environment]
+background  = #010103
+sky_top     = #0a0c18
+sky_horizon = #050611
+ground      = #020203
+ambient     = 0.06
+
+[camera]
+fov      = 36
+eye      = 0.4 1.1 5.6
+eye.anim = orbit(0.006, 0 1 0)
+target   = 0.15 0 0
+
+[material clouds]
+base      = #d8b58a
+roughness = 0.75
+pattern   = bands(y, 0.13, #6a3a1e, 0.45)
+
+[material rings]
+base      = #cbb894
+roughness = 0.85
+pattern   = bands(r, 0.21, #15120e, 0.03)
+
+[material rock]
+base      = #8c8a86
+roughness = 0.9
+pattern   = noise(0.05, 0.4)
+
+[material none]
+base = #000000
+
+[mesh tilt]
+geometry = box(0.01, 0.01, 0.01)
+material = none
+visible  = off
+rotation = 12 0 22
+
+[mesh planet]
+geometry      = sphere(1.0, 72)
+material      = clouds
+parent        = tilt
+rotation.anim = spin(0.02, 0 1 0)
+
+[mesh ring]
+geometry = lathe([1.35 0, 2.45 0], 160)
+material = rings
+parent   = tilt
+
+[mesh moon]
+geometry      = sphere(0.14, 32)
+material      = rock
+position      = 3.1 0.35 0
+position.anim = orbit(0.025, 0.08 1 0)
+
+[light sun]
+type      = directional
+direction = 1 -0.35 -0.6
+color     = #fff2e0
+intensity = 3.4
+shadow    = on
+
+[light bounce]
+type      = directional
+direction = -0.8 -0.1 -0.6
+color     = #7f95d6
+intensity = 0.3
+
+[particles stars]
+emitter     = box(0 0 -9, 16 9 0.1)
+rate        = 25
+life        = 9
+velocity    = 0 0 0
+spread      = 0
+gravity     = 0 0 0
+drag        = 0
+size        = 1
+color_start = #ffffff * 0.9
+color_end   = #aabbff * 0.4
