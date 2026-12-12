@@ -2,7 +2,7 @@
 
 Terminal screensavers with a real lighting engine. Soft area lights, shadows, ambient occlusion, one-bounce
 global illumination, screen-space reflections, volumetric light, depth of field, temporal anti-aliasing, bloom
-and filmic tonemapping, all on the CPU, drawn with half-blocks, quadrant blocks, braille dots or halftone.
+and filmic tonemapping, all on the CPU, drawn with half-blocks, quadrant blocks, braille dots, halftone or ASCII.
 ~700 KB binary, one dependency.
 
 <p align="center">
@@ -50,7 +50,7 @@ TRAPALRM() { glint katana neon --cycle 120 }
 
 **No code:** `glint new mine` (or `glint new mine neon` to start from another preset), then run `glint presets/mine` and edit `presets/mine/mine.glint`. The running
 screensaver reloads on every save. Format: [docs/PRESET_FORMAT.md](docs/PRESET_FORMAT.md). Scenes are built from
-geometry builders (box, sphere, lathe, sweep, gear, ...) or models (`"ship.obj"`, `"ship.glb"`).
+geometry builders (box, sphere, lathe, sweep, gear, ...) or models (`"ship.obj"`, or `"ship.glb"`, which keeps its glTF material colours).
 
 **Code:** depend on the engine crate `glintfx` and implement `Saver`:
 
