@@ -1699,9 +1699,10 @@ fn shade(
                 col += (diff_c * (nl * 4.0 * xx * xx * g) + spec) * (l.radiance * q);
             }
             LightKind::Softbox => {
-                let ld = (l.pos - p).norm();
+                let dv = l.pos - p;
+                let dl = dv.len();
+                let ld = dv * (1.0 / dl.max(1e-6));
                 let nl = n.dot(ld);
-                let dl = (l.pos - p).len();
                 let k = sh() * (1.0 - (dl / l.range).powi(4)).clamp(0.0, 1.0).powi(2);
                 if nl > 0.0 {
                     col += diff_c * (nl / PI) * l.radiance * k;
@@ -2350,8 +2351,6 @@ fn dof(
     });
 }
 
-/// Tileable water-caustic brightness (0..~1) at (u, v), time t: a few rounds of domain warping whose
-/// inverse-distance sum peaks along thin bright filaments.
 /// Texels per period of a baked caustic table: fine enough that bilinear filtering keeps the bright lines.
 const CAUSTIC_N: usize = 96;
 
@@ -2370,6 +2369,8 @@ fn caustic_tab(tab: &[f32], u: f32, v: f32) -> f32 {
     a + (b - a) * ty
 }
 
+/// Tileable water-caustic brightness (0..~1) at (u, v), time t: a few rounds of domain warping whose
+/// inverse-distance sum peaks along thin bright filaments.
 fn caustic(u: f32, v: f32, t: f32) -> f32 {
     // Same field as `caustic_ref` (the classic "tileable water caustic" iteration), but every trig call there
     // takes an argument near -250, where libm pays for a slow range reduction. Shifting by 78 pi (39 periods)
