@@ -22,7 +22,7 @@ USAGE:
   glint list                       list presets
   glint new NAME                   scaffold ./presets/NAME/NAME.glint
   glint snap PRESET OUT [--t T]    one frame: OUT.png (+ OUT-raw.png) or OUT.ans
-  glint record PRESET OUT.gif       animated GIF of the terminal output [--seconds 6 --fps 15 --cell 6]
+  glint record PRESET OUT.gif      animated GIF of the terminal output [--seconds 6 --fps 15 --cell 6]
   glint bench PRESET [--frames N]  time the pipeline offscreen
 
 PRESET is a built-in name, a folder, or a .glint file.
@@ -198,15 +198,19 @@ fn list() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if e.path().join(format!("{name}.glint")).is_file() && !seen.contains(&name) {
-                println!("{name:<16} {}", d.display());
+            let file = e.path().join(format!("{name}.glint"));
+            if file.is_file() && !seen.contains(&name) {
+                let desc =
+                    glintfx::load_preset_file(&file).map(|s| s.description).unwrap_or_else(|e| format!("(error: {e})"));
+                println!("{name:<11} {desc:<62} {}", d.display());
                 seen.push(name);
             }
         }
     }
-    for (n, _) in BUILTIN {
+    for (n, src) in BUILTIN {
         if !seen.iter().any(|m| m == n) {
-            println!("{n:<16} built-in");
+            let desc = glintfx::load_preset_str(src, Path::new(".")).map(|s| s.description).unwrap_or_default();
+            println!("{n:<11} {desc:<62} built-in");
         }
     }
 }

@@ -4,7 +4,7 @@
 [preset]
 name        = "clockwork"
 author      = "glint"
-description = "Meshing brass gears, warm studio light, dust in the air."
+description = "Meshing spoked brass gears under warm studio light."
 version     = 1
 
 [render]
