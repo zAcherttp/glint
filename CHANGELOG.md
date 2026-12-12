@@ -10,6 +10,7 @@
 - Patterns `caustics` (animated, shadowed by the sun) and `spots`.
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
+- Idle rate: a still image sends nothing and drops to 2 fps; keys still exit at once.
 - Split-tone colour grade: `tint_shadows`, `tint_mids`, `tint_highlights`.
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.
 - Screen-space contact shadows (`contact_shadows`), on in clockwork.

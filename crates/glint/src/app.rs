@@ -97,6 +97,8 @@ mod live {
         let (mut acc_ms, mut acc_n) = (0.0f32, 0u32);
         let (mut fps_avg, mut bytes_avg) = (0.0f32, 0.0f32);
         let mut notice: Option<(String, Instant)> = None;
+        // frames in a row that changed nothing on screen: a still image drops to 2 fps
+        let mut still = 0u32;
 
         'outer: loop {
             let frame_start = Instant::now();
@@ -182,6 +184,7 @@ mod live {
             }
             let bytes = presenter.encode(&cells, scene.render.color);
             bytes_avg = bytes_avg * 0.9 + bytes.len() as f32 * 0.1;
+            still = if bytes.is_empty() { still.saturating_add(1) } else { 0 };
             if out.write_all(bytes.as_bytes()).and_then(|_| out.flush()).is_err() {
                 break;
             }
@@ -205,10 +208,12 @@ mod live {
                 acc_n = 0;
             }
 
-            let target = 1.0 / scene.render.fps;
+            let idle = still as f32 > scene.render.fps * 2.0;
+            let target = if idle { 0.5 } else { 1.0 / scene.render.fps };
             let spent = frame_start.elapsed().as_secs_f32();
             if spent < target {
-                std::thread::sleep(Duration::from_secs_f32(target - spent));
+                // wait on input, not a plain sleep: a key exits at once even at the idle rate
+                let _ = event::poll(Duration::from_secs_f32(target - spent));
             }
             fps_avg = fps_avg * 0.9 + (1.0 / frame_start.elapsed().as_secs_f32().max(1e-4)) * 0.1;
         }
@@ -495,7 +500,9 @@ fn record_cast(
         Glypher { cols, rows }.build(&r.out, r.w, r.h, &scene.render, bg, &mut cells);
         let frame = p.encode(&cells, scene.render.color);
         bytes += frame.len();
-        let _ = writeln!(s, "[{t:.4}, \"o\", {}]", json_str(frame));
+        if !frame.is_empty() {
+            let _ = writeln!(s, "[{t:.4}, \"o\", {}]", json_str(frame));
+        }
     }
     let _ = writeln!(s, "[{:.4}, \"o\", {}]", n as f32 * dt, json_str("\x1b[0m\x1b[?25h"));
     std::fs::write(out, &s).map_err(|e| e.to_string())?;

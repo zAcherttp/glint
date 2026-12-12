@@ -5,6 +5,9 @@ use crate::glyph::{index16, index256, Cell};
 use crate::scene::ColorDepth;
 use std::fmt::Write;
 
+/// Synchronized-output begin (DEC mode 2026): the terminal shows the frame only once it is complete.
+const SYNC_BEGIN: &str = "\x1b[?2026h";
+
 pub struct Presenter {
     pub cols: usize,
     pub rows: usize,
@@ -75,7 +78,7 @@ impl Presenter {
     /// Encode a frame. Returns the bytes to write (may be just the sync markers).
     pub fn encode(&mut self, cells: &[Cell], depth: ColorDepth) -> &str {
         self.buf.clear();
-        self.buf.push_str("\x1b[?2026h");
+        self.buf.push_str(SYNC_BEGIN);
         let mut cursor: Option<(usize, usize)> = None;
         for y in 0..self.rows {
             for x in 0..self.cols {
@@ -132,7 +135,11 @@ impl Presenter {
                 cursor = if x + 1 < self.cols { Some((x + 1, y)) } else { None };
             }
         }
-        self.buf.push_str("\x1b[?2026l");
+        if self.buf.len() == SYNC_BEGIN.len() {
+            self.buf.clear(); // nothing changed: send nothing at all
+        } else {
+            self.buf.push_str("\x1b[?2026l");
+        }
         &self.buf
     }
 }
