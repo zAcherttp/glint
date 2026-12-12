@@ -55,11 +55,19 @@ Internal resolution = output pixel grid x `scale` (dynamic, see 3.10).
 Triangle rasteriser, not a ray tracer: cost scales with pixels, not with mesh complexity, so a 5k-triangle
 katana costs about the same as a cube.
 
-- Vertex stage: model -> clip, back-face cull, near-plane clip.
-- Binning into 8x8 tiles; edge functions evaluated 8 pixels wide with `std.simd`.
-- Top-left fill rule, perspective-correct barycentrics, reverse-Z float depth.
-- Per pixel writes: depth, normal (octahedral 2x16), base colour, metallic, roughness, emissive, material id.
+- Vertex stage: model -> clip, near-plane clip (Sutherland-Hodgman against w >= near). No back-face cull:
+  meshes are two-sided and the shader flips normals that face away.
+- Bounding-box scan with edge functions at pixel centres, scalar (SIMD and tile binning are on the roadmap);
+  perspective-correct barycentrics from 1/w; depth is view-space w, nearest wins.
+- Per pixel writes: view depth, world position, normal, object-space position (procedural patterns are
+  evaluated on it, so they stick to moving meshes), UV (glTF textures), material id. Surface properties
+  (base, metallic, roughness, textures, patterns) are evaluated later in the lighting pass, per pixel.
+- Thin glass goes into a second G-buffer and is composited over the opaque result.
 - Sub-pixel jitter from Halton(2,3) per frame (feeds TAA).
+
+Textures: PNG (own inflate, every colour type and filter) and baseline JPEG (Huffman, any subsampling with
+libjpeg-style bilinear chroma), decoded once at load to linear RGB and sampled bilinearly with wrap. No mip
+maps: TAA averages the shimmer of distant texels.
 
 ### 3.3 Shadows
 - Each light with `shadow = on` gets a 512x512 orthographic depth map fitted to the casters. Maps are rebuilt
@@ -124,7 +132,8 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
 - Depth of field (optional): gather over a golden-angle disk sized by each pixel's circle of confusion;
   nearer taps only count where their own blur reaches the pixel.
 - Bloom: threshold, 3-level downsample/upsample chain (tiny at this resolution).
-- Exposure, tonemap (AgX default, ACES optional), grade (lift / gamma / gain, saturation, contrast).
+- Exposure, tonemap (AgX default, ACES optional), grade (contrast, saturation, split-tone tints for shadows /
+  mids / highlights, lift / gain).
 - Vignette, film grain (static per frame or off; grain changes every cell, which costs bandwidth).
 
 ### 3.10 Dynamic resolution
@@ -154,7 +163,8 @@ Colour depth profiles: `truecolor`, `256` (6x6x6 cube + greys, dithered), `16`.
   bg share one SGR when both change.
 - Cursor moves only when a run is skipped: relative `CSI n C` on the same row, absolute `CSI y;x H` otherwise.
 - Wrap in synchronized output `ESC[?2026h ... ESC[?2026l` so the frame never tears.
-- One buffered `write()` per frame; frame pacing by sleep to the target fps.
+- One buffered `write()` per frame; nothing at all when no cell changed. Frame pacing waits on terminal input
+  (`poll` with the remaining frame time) so a key exits at once; a still image drops to 2 fps.
 - Startup: alt screen `ESC[?1049h`, hide cursor `ESC[?25l`. Exit restores both, also on panic and Ctrl+C.
 
 ## 4. Public API (three.js-shaped)
