@@ -48,12 +48,17 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 ### `[environment]`
 `background` (colour), `sky_top`, `sky_horizon`, `ground` (colours for the SH ambient),
 `ambient` (strength), `fog` (colour), `fog_density`.
+`sky_background` (on|off: draw the sky gradient and sun discs behind the scene instead of `background`).
+Volumetric light (god rays through the shadow maps): `volume_density` (0=off), `volume_color`,
+`volume_anisotropy` (-1..1, forward scattering above 0), `volume_height` and `volume_falloff` (height fog),
+`volume_far`, `volume_steps`.
 
 ### `[camera]`
 `fov`, `eye`, `target`, `up`, `near`, `far`, plus animation keys (below).
 
 ### `[material <name>]`
-`base`, `metallic`, `roughness`, `emissive`, `emissive_strength`, `pattern` (procedural detail, see below).
+`base`, `metallic`, `roughness`, `emissive`, `emissive_strength`, `pattern` (procedural detail, see below),
+`transmission` (0..1: thin glass; the surface is composited over what is behind it, tinted by `base`).
 
 ### `[mesh <name>]`
 `geometry` = builder call or `"file.obj"`, `material`, `parent`, `position`, `rotation` (degrees xyz),
@@ -62,6 +67,13 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 ### `[light <name>]`
 `type` (directional|point|spot|softbox), `position`, `direction`, `color`, `intensity`, `range`, `size`
 (softbox w h), `target` (softbox/spot aim point), `axis` (softbox long-side direction), `angle` (spot cone), `shadow` (on|off), plus animation keys.
+`range` fades a point, spot or softbox light smoothly to zero at that distance.
+
+### `[sdf <name>]`
+Ray-marched implicit surfaces, merged into the G-buffer so they get the same lighting, shadows, AO and GI.
+`shape` = `metaballs(count, radius, speed)`, `material`, `position` (+ animation keys), `bounds` (half extents
+of the box the balls wander in), `smooth` (blend distance), `pools` (on|off: blobs rest at the bottom and top),
+`seed`. Emissive materials light the scene through one proxy light per ball.
 
 ### `[particles <name>]`
 `emitter` (point|box|mesh name), `rate`, `life`, `velocity`, `spread`, `gravity`, `drag`, `size`,
@@ -88,7 +100,9 @@ Cheap per-pixel functions on object-space position, so presets get detail withou
 
 ## Geometry builders
 `box(w,h,d)`, `sphere(r,seg)`, `torus(R,r,seg,sides)`, `cylinder(r,h,seg)`, `cone(r,h,seg)`, `plane(w,d)`,
-`capsule(r,h,seg)`, `lathe(profile, seg)`, `extrude(profile, depth)`, `sweep(profile, curve, twist, taper)`.
+`capsule(r,h,seg)`, `lathe(profile, seg)`, `extrude(profile, depth)`, `sweep(profile, curve, twist, taper)`,
+`gear(teeth, radius, depth, tooth, hole, spokes)` (spur gear in the XY plane; equal `tooth` and a constant
+teeth/radius ratio make gears mesh; `spokes` > 1 cuts the web into arms).
 Profiles and curves are inline lists: `[0 0, 0.02 0, 0.015 0.3]`.
 `curve` accepts `arc(length, sag)` for a gently curved blade, or `line(length)`. `taper` is the fraction of
 length at the -X end that narrows to a point. Sweep profiles are (z, y) points.

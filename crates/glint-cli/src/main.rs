@@ -20,6 +20,7 @@ USAGE:
   glint list                       list presets
   glint new NAME                   scaffold ./presets/NAME/NAME.glint
   glint snap PRESET OUT [--t T]    one frame: OUT.png (+ OUT-raw.png) or OUT.ans
+  glint record PRESET OUT.gif       animated GIF of the terminal output [--seconds 6 --fps 15 --cell 6]
   glint bench PRESET [--frames N]  time the pipeline offscreen
 
 PRESET is a built-in name, a folder, or a .glint file.
@@ -61,10 +62,20 @@ struct Args {
     run: RunOptions,
     t: f32,
     frames: usize,
+    seconds: f32,
+    cell: usize,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { pos: Vec::new(), ov: Overrides::default(), run: RunOptions::default(), t: 0.0, frames: 120 };
+    let mut a = Args {
+        pos: Vec::new(),
+        ov: Overrides::default(),
+        run: RunOptions::default(),
+        t: 0.0,
+        frames: 120,
+        seconds: 6.0,
+        cell: 6,
+    };
     let mut i = 0;
     let val = |i: &mut usize| -> Result<String, String> {
         *i += 1;
@@ -106,6 +117,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--time-scale" => a.run.time_scale = num(val(&mut i)?)?,
             "--t" => a.t = num(val(&mut i)?)?,
             "--frames" => a.frames = num(val(&mut i)?)? as usize,
+            "--seconds" => a.seconds = num(val(&mut i)?)?.clamp(0.1, 120.0),
+            "--cell" => a.cell = (num(val(&mut i)?)? as usize).clamp(2, 16),
             "-h" | "--help" => {
                 print!("{HELP}");
                 std::process::exit(0);
@@ -234,6 +247,14 @@ fn main() {
                 glintfx::snap(s.scene(), c, r, a.t, Path::new(o)).map(|m| println!("{m}"))
             }),
             _ => Err("usage: glint snap PRESET OUT.png".into()),
+        },
+        Some("record") => match (a.pos.get(1), a.pos.get(2)) {
+            (Some(p), Some(o)) => open(p, &a.ov).and_then(|s| {
+                let (c, r) = a.run.size.unwrap_or((96, 30));
+                let fps = a.ov.fps.unwrap_or(15.0);
+                glintfx::record(s.scene(), c, r, a.seconds, fps, a.cell, Path::new(o)).map(|m| println!("{m}"))
+            }),
+            _ => Err("usage: glint record PRESET OUT.gif [--seconds 6] [--fps 15] [--cell 6]".into()),
         },
         Some("bench") => open(a.pos.get(1).map(String::as_str).unwrap_or("katana"), &a.ov).map(|s| {
             let (c, r) = a.run.size.unwrap_or((200, 60));

@@ -63,7 +63,7 @@ material = plate
 position = 0 0 -0.12
 
 [mesh a]
-geometry      = gear(16, 0.6, 0.1, 0.11, 0.06)
+geometry      = gear(16, 0.6, 0.1, 0.11, 0.06, 5)
 material      = brass
 rotation      = 0 0 0
 rotation.anim = spin(0.05, 0 0 1)
@@ -76,14 +76,14 @@ rotation      = 0 0 15
 rotation.anim = spin(-0.1, 0 0 1)
 
 [mesh c]
-geometry      = gear(11, 0.4125, 0.1, 0.11, 0.05)
+geometry      = gear(11, 0.4125, 0.1, 0.11, 0.05, 4)
 material      = brass
 position      = -0.651 0.776 0
 rotation      = 0 0 6
 rotation.anim = spin(-0.0727, 0 0 1)
 
 [mesh d]
-geometry      = gear(24, 0.9, 0.1, 0.11, 0.08)
+geometry      = gear(24, 0.9, 0.1, 0.11, 0.08, 6)
 material      = brass
 position      = 1.5 -1.039 -0.0
 rotation      = 0 0 3

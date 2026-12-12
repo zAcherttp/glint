@@ -395,7 +395,14 @@ pub fn build(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Geo {
             "capsule" => capsule(num(a, 0, 0.25), num(a, 1, 1.0), num(a, 2, 24.0) as usize),
             "lathe" => lathe(&a.first().map(pts2).unwrap_or_default(), num(a, 1, 32.0) as usize).finish(),
             "extrude" => extrude(&a.first().map(pts2).unwrap_or_default(), num(a, 1, 0.1)),
-            "gear" => gear(num(a, 0, 12.0) as usize, num(a, 1, 0.5), num(a, 2, 0.08), num(a, 3, 0.06), num(a, 4, 0.0)),
+            "gear" => gear(
+                num(a, 0, 12.0) as usize,
+                num(a, 1, 0.5),
+                num(a, 2, 0.08),
+                num(a, 3, 0.06),
+                num(a, 4, 0.0),
+                num(a, 5, 0.0) as usize,
+            ),
             "sweep" => {
                 let prof = a.first().map(pts2).unwrap_or_default();
                 let curve = match a.get(1) {
@@ -420,7 +427,9 @@ pub fn build(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Geo {
 
 /// Spur gear in the XY plane, extruded along Z. `tooth` = tooth height; `hole` = axle hole radius (0 = none).
 /// Tooth pitch matches for gears of equal `radius / teeth`, so such pairs mesh.
-pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32) -> Geo {
+/// Spur gear in the XY plane, centred on the origin, `depth` thick along Z. With `spokes > 1` the web
+/// between hub and rim is cut into `spokes` arms (rim, hub and arms get their own walls).
+pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32, spokes: usize) -> Geo {
     let teeth = teeth.max(3);
     let (r_root, r_tip) = (radius - tooth * 0.5, radius + tooth * 0.5);
     // per tooth: root, rise, tip, fall (trapezoid teeth)
@@ -446,8 +455,12 @@ pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32) -> Geo
         }
         g.quad(v3(a.0, a.1, -z), v3(b.0, b.1, -z), v3(b.0, b.1, z), v3(a.0, a.1, z), nn);
     }
-    // faces: ring between the hole (or centre) and the outline
-    let inner = hole.max(0.0);
+    let hole = hole.max(0.0);
+    // spoked: faces only on the rim band and the hub; otherwise one ring from the hole to the outline
+    let spoked = spokes > 1 && r_root > hole * 2.0 + depth;
+    let rim_in = r_root - (r_root * 0.16).max(tooth * 0.6);
+    let hub = (hole + r_root * 0.12).max(hole * 1.8).min(rim_in * 0.6);
+    let inner = if spoked { rim_in } else { hole };
     for (zz, nz) in [(z, 1.0), (-z, -1.0)] {
         let nrm = v3(0.0, 0.0, nz);
         for k in 0..n {
@@ -458,16 +471,64 @@ pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32) -> Geo
             g.quad(v3(ia.0, ia.1, zz), v3(a.0, a.1, zz), v3(b.0, b.1, zz), v3(ib.0, ib.1, zz), nrm);
         }
     }
-    // axle hole wall
-    if inner > 0.0 {
-        let seg = 32;
+    // cylindrical walls: inward-facing (hole, rim inside) or outward (hub outside)
+    let wall = |g: &mut Geo, r: f32, zh: f32, out: bool| {
+        let seg = 40;
         for k in 0..seg {
             let a0 = k as f32 / seg as f32 * 2.0 * PI;
             let a1 = (k + 1) as f32 / seg as f32 * 2.0 * PI;
             let am = (a0 + a1) * 0.5;
-            let nn = v3(-am.cos(), -am.sin(), 0.0);
-            let p = |a: f32, zz: f32| v3(a.cos() * inner, a.sin() * inner, zz);
-            g.quad(p(a0, -z), p(a1, -z), p(a1, z), p(a0, z), nn);
+            let s = if out { 1.0 } else { -1.0 };
+            let nn = v3(am.cos() * s, am.sin() * s, 0.0);
+            let p = |a: f32, zz: f32| v3(a.cos() * r, a.sin() * r, zz);
+            g.quad(p(a0, -zh), p(a1, -zh), p(a1, zh), p(a0, zh), nn);
+        }
+    };
+    if inner > 0.0 {
+        wall(&mut g, inner, z, false);
+    }
+    if spoked {
+        // hub: thicker than the web so it reads as a boss
+        let zh = z * 1.25;
+        wall(&mut g, hub, zh, true);
+        if hole > 0.0 {
+            wall(&mut g, hole, zh, false);
+        }
+        let seg = 40;
+        for (zz, nz) in [(zh, 1.0), (-zh, -1.0)] {
+            for k in 0..seg {
+                let a0 = k as f32 / seg as f32 * 2.0 * PI;
+                let a1 = (k + 1) as f32 / seg as f32 * 2.0 * PI;
+                let p = |a: f32, r: f32| v3(a.cos() * r, a.sin() * r, zz);
+                g.quad(p(a0, hole), p(a0, hub), p(a1, hub), p(a1, hole), v3(0.0, 0.0, nz));
+            }
+        }
+        // arms: slightly thinner than the rim, tapering toward the rim
+        let za = z * 0.7;
+        for s in 0..spokes {
+            let a = (s as f32 + 0.5) / spokes as f32 * 2.0 * PI;
+            let (d, t) = (v3(a.cos(), a.sin(), 0.0), v3(-a.sin(), a.cos(), 0.0));
+            let (w0, w1) = (hub * 0.55, hub * 0.35);
+            let (r0, r1) = (hub * 0.9, rim_in + 0.01);
+            let c = |r: f32, w: f32, zz: f32| d * r + t * w + v3(0.0, 0.0, zz);
+            for (zz, nz) in [(za, 1.0), (-za, -1.0)] {
+                g.quad(c(r0, -w0, zz), c(r1, -w1, zz), c(r1, w1, zz), c(r0, w0, zz), v3(0.0, 0.0, nz));
+            }
+            for side in [-1.0f32, 1.0] {
+                let (p0, p1) = (c(r0, side * w0, 0.0), c(r1, side * w1, 0.0));
+                let e = p1 - p0;
+                let mut nn = v3(-e.y, e.x, 0.0).norm();
+                if nn.dot(t * side) < 0.0 {
+                    nn = -nn;
+                }
+                g.quad(
+                    p0 + v3(0.0, 0.0, -za),
+                    p1 + v3(0.0, 0.0, -za),
+                    p1 + v3(0.0, 0.0, za),
+                    p0 + v3(0.0, 0.0, za),
+                    nn,
+                );
+            }
         }
     }
     g.finish()

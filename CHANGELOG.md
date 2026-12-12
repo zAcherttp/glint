@@ -4,5 +4,8 @@
 - Engine (`glintfx`): CPU raster G-buffer, GGX, softbox/point/spot/directional lights, emissive proxies,
   shadow maps, SSAO, SSGI, TAA, particles, bloom, AgX/ACES, half-block/braille/halftone/ASCII output.
 - `.glint` preset format with animation tracks, procedural patterns and geometry builders; hot reload.
-- CLI (`glint`): run, list, new, snap, bench. Presets: katana, orbs.
+- Signed-distance metaballs, thin glass (`transmission`), volumetric god rays, sky background, quad mode.
+- Persistent worker pool; shadow maps cached while nothing moves.
+- CLI (`glint`): run, list, new, snap, record (GIF), bench. Presets: katana, orbs, lava, monolith, clockwork.
+- ANSI round-trip test: the presenter's diffed escape stream, replayed in a tiny VT emulator, must match the cells.
 - Golden-image conformance tests.

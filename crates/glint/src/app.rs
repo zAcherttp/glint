@@ -224,8 +224,13 @@ pub fn render_offscreen(scene: &Scene, cols: usize, rows: usize, t_end: f32, fra
 
 /// Rasterise cells into an RGB image the way a terminal would show them (8x16 px per cell).
 pub fn preview_rgb(cells: &[Cell], cols: usize, rows: usize) -> (usize, usize, Vec<u8>) {
-    const CW: usize = 8;
-    const CH: usize = 16;
+    preview_rgb_sized(cells, cols, rows, 8, 16)
+}
+
+/// Like [`preview_rgb`] with a custom cell size in pixels (`cw` x `ch`, ch = 2 * cw looks right).
+#[allow(non_snake_case)]
+pub fn preview_rgb_sized(cells: &[Cell], cols: usize, rows: usize, CW: usize, CH: usize) -> (usize, usize, Vec<u8>) {
+    let dot = (CW / 4).max(1);
     let (w, h) = (cols * CW, rows * CH);
     let mut img = vec![0u8; w * h * 3];
     let mut put = |x: usize, y: usize, c: [u8; 3]| {
@@ -256,9 +261,9 @@ pub fn preview_rgb(cells: &[Cell], cols: usize, rows: usize) -> (usize, usize, V
                 for (dy, row) in BITS.iter().enumerate() {
                     for (dx, b) in row.iter().enumerate() {
                         if bits & b != 0 {
-                            let (ox, oy) = (cx * CW + 1 + dx * 4, cy * CH + 1 + dy * 4);
-                            for y in 0..2 {
-                                for x in 0..2 {
+                            let (ox, oy) = (cx * CW + dx * CW / 2 + CW / 8, cy * CH + dy * CH / 4 + CH / 16);
+                            for y in 0..dot {
+                                for x in 0..dot {
                                     put(ox + x, oy + y, c.fg);
                                 }
                             }
@@ -369,4 +374,39 @@ pub fn bench(scene: &Scene, cols: usize, rows: usize, frames: usize) -> BenchRep
         *v /= f;
     }
     rep
+}
+
+/// Render `seconds` of animation to a looping GIF of the terminal output (cell = `cell_w` x 2*`cell_w` px).
+pub fn record(
+    scene: &Scene,
+    cols: usize,
+    rows: usize,
+    seconds: f32,
+    fps: f32,
+    cell_w: usize,
+    out: &Path,
+) -> Result<String, String> {
+    let scale = scene.render.scale.unwrap_or(1.0);
+    let (w, h, pa) = internal_size(cols, rows, scene.render.mode, scale);
+    let mut r = Renderer::new(w, h, pa);
+    let dt = 1.0 / fps;
+    // warm up TAA and particles before the first recorded frame
+    for k in 0..30 {
+        r.render(scene, -1.0 + k as f32 / 30.0, 1.0 / 30.0);
+    }
+    let bg = render::background_display(scene);
+    let n = (seconds * fps).round().max(1.0) as usize;
+    let mut frames = Vec::with_capacity(n);
+    let mut cells = Vec::new();
+    let (mut iw, mut ih) = (0, 0);
+    for k in 0..n {
+        r.render(scene, k as f32 * dt, dt);
+        Glypher { cols, rows }.build(&r.out, r.w, r.h, &scene.render, bg, &mut cells);
+        let (pw, ph, img) = preview_rgb_sized(&cells, cols, rows, cell_w, cell_w * 2);
+        (iw, ih) = (pw, ph);
+        frames.push(img);
+    }
+    crate::gif::write(out, iw, ih, &frames, (100.0 / fps).round() as u16).map_err(|e| e.to_string())?;
+    let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    Ok(format!("wrote {} ({n} frames, {iw}x{ih}, {:.1} MB)", out.display(), size as f32 / 1e6))
 }

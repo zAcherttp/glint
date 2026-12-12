@@ -2,13 +2,24 @@
 
 Terminal screensavers with a real lighting engine. Soft area lights, shadows, ambient occlusion, one-bounce
 global illumination, temporal anti-aliasing, bloom and filmic tonemapping, all on the CPU, drawn with
-half-blocks, braille dots or halftone. ~600 KB binary, one dependency.
+half-blocks, quadrant blocks, braille dots or halftone. ~650 KB binary, one dependency.
+
+<p align="center">
+  <img src="docs/media/katana.gif" width="49%" alt="katana preset"> <img src="docs/media/lava.gif" width="49%" alt="lava preset">
+  <img src="docs/media/monolith.gif" width="49%" alt="monolith preset"> <img src="docs/media/clockwork.gif" width="49%" alt="clockwork preset">
+</p>
+
+Recorded with `glint record`, which draws the exact cells a terminal would show.
+
+Built-in presets: `katana` (blade, glowing collar, embers), `orbs` (glossy spheres, GI colour bleed), `lava`
+(metaballs in a glass lamp), `monolith` (god rays through volumetric fog), `clockwork` (meshing spoked gears).
 
 ```
 cargo install --path crates/glint-cli
 glint                 # katana
 glint orbs --stats
 glint katana orbs --cycle 60
+glint list
 ```
 
 Any key exits.
@@ -42,9 +53,10 @@ Full example: [crates/glint/examples/ring.rs](crates/glint/examples/ring.rs)
 | `glint [PRESET...]` | run (built-in name, folder or `.glint` file) |
 | `glint list` / `glint new NAME` | list / scaffold presets |
 | `glint snap PRESET out.png --t 3` | render one frame to PNG (terminal preview + raw) or `.ans` |
+| `glint record PRESET out.gif` | animated GIF of the terminal output (`--seconds`, `--fps`, `--cell` px) |
 | `glint bench PRESET` | per-stage timings |
 
-Flags: `--mode half|braille|halftone|ascii`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
+Flags: `--mode half|quad|braille|halftone|ascii`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
 `--size COLSxROWS`, `--stats`, `--cycle SECONDS`, `--time-scale X`.
 
 ## Docs

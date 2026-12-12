@@ -27,6 +27,7 @@
 //! ```
 
 pub mod geo;
+pub mod gif;
 pub mod glintfile;
 pub mod glyph;
 pub mod math;
@@ -40,7 +41,7 @@ mod app;
 
 #[cfg(feature = "term")]
 pub use app::run;
-pub use app::{bench, render_offscreen, snap, BenchReport, RunOptions};
+pub use app::{bench, record, render_offscreen, snap, BenchReport, RunOptions};
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
