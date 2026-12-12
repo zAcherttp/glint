@@ -26,6 +26,7 @@
 //! glintfx::run(vec![Box::new(Ring { scene, ring })], RunOptions::default()).unwrap();
 //! ```
 
+pub mod bvh;
 pub mod deflate;
 pub mod font;
 pub mod geo;

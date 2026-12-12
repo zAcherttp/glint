@@ -35,6 +35,9 @@
   kitty frames go out as PNG at 5-45% of the raw size.
 - Presenter swaps block glyphs for their complements to reuse the current pen colours: 14-31% fewer bytes.
 - Glyph stage runs every mode on the thread pool (quadrant 2.5 -> 0.6 ms at 240x70).
+- Visibility-buffer raster: binned row bands on the thread pool, attributes resolved once per pixel; shadow
+  maps rasterise in parallel bands too. Frames 12-40% faster (planet 6.5 -> 4.2 ms at 240x70).
+- `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
 - glTF normal maps (`normalTexture` with `scale`); tangents derived from UVs, applied in the G-buffer pass.

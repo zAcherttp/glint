@@ -51,7 +51,8 @@ Content
 - [x] Progressive JPEG (spectral selection, successive approximation, restarts)
 
 Engine
-- [ ] SIMD rasteriser (8-wide edge functions), tile binning
+- [x] Row-band binning, parallel raster, visibility buffer (attributes resolved once per pixel)
+- [ ] SIMD rasteriser (8-wide edge functions)
 - [x] Persistent worker pool (no per-pass thread spawn)
 - [x] Volume pass at half resolution with depth-aware upsample
 - [x] Frame budget governor per stage (drop AO samples before resolution)

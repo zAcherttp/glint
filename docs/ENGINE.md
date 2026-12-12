@@ -58,13 +58,17 @@ katana costs about the same as a cube.
 
 - Vertex stage: model -> clip, near-plane clip (Sutherland-Hodgman against w >= near). No back-face cull:
   meshes are two-sided and the shader flips normals that face away.
+- Screen triangles are binned into 8-row bands in submission order; each band is one pool task, so the raster
+  runs on every core and equal depths still resolve as a serial raster would.
 - Edge functions at pixel centres, scalar: per row, the span where all three barycentrics can be non-negative
-  is solved analytically (they are linear in x) and only that is scanned (SIMD and tile binning are on the roadmap);
+  is solved analytically (they are linear in x) and only that is scanned, stepping the same linear terms;
   perspective-correct barycentrics from 1/w; depth is view-space w, nearest wins.
-- Per pixel writes: view depth, world position, normal, object-space position (procedural patterns are
-  evaluated on it, so they stick to moving meshes), UV (glTF textures), material id. Surface properties
+- Visibility buffer: the raster writes only depth, triangle id and barycentrics. A parallel resolve pass then
+  interpolates, once per visible pixel, world position, last-frame position, normal, object-space position
+  (procedural patterns are evaluated on it, so they stick to moving meshes), UV (glTF textures) and material
+  id, so overdraw costs a depth test, not a full attribute write. Surface properties
   (base, metallic, roughness, textures, patterns) are evaluated later in the lighting pass, per pixel.
-- Normal maps are the exception: they are applied here, so AO, SSR and lighting all see the bumped normal.
+- Normal maps are the exception: they are applied in the resolve, so AO, SSR and lighting all see the bumped normal.
   Per triangle, dP/du and -dP/dv (glTF's image "up") give the tangent frame; per pixel it is Gram-Schmidt
   orthogonalised against the interpolated normal and the texel (×2−1, x/y times `scale`) is mapped through it.
 - Thin glass goes into a second G-buffer and is composited over the opaque result.
@@ -76,7 +80,8 @@ maps: TAA averages the shimmer of distant texels.
 
 ### 3.3 Shadows
 - Each light with `shadow = on` gets a 512x512 orthographic depth map fitted to the casters. Maps are rebuilt
-  only when a caster or the light moved (hash of transforms).
+  only when a caster or the light moved (hash of transforms). Casters are binned into 16-row bands and
+  rasterised in parallel (a depth minimum does not depend on order).
 - Lookup: 4-tap PCF on a per-pixel rotated disc (blue-noise index + frame), so TAA resolves it into soft shadows.
 
 ### 3.4 Lighting (deferred)

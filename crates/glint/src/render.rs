@@ -27,7 +27,12 @@ const AO_SAMPLES: usize = 6;
 
 // ---------- parallel rows ----------
 
+/// Worker threads (the calling thread included): every logical CPU up to 16, or `GLINT_THREADS`.
 pub fn threads() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(n) = std::env::var("GLINT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return n.clamp(1, 64);
+    }
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(16)
 }
 
@@ -76,10 +81,16 @@ impl<T> SendPtr<T> {
 
 // ---------- rasteriser core ----------
 
-/// Rasterise a screen-space triangle. Vertices are (x, y, 1/w).
+/// Rasterise rows `ry0..ry1` of a screen-space triangle. Vertices are (x, y, 1/w).
 /// Calls f(px, py, perspective-correct barycentrics, view depth).
 #[inline]
-fn raster_tri(w: usize, h: usize, v: [(f32, f32, f32); 3], mut f: impl FnMut(usize, usize, [f32; 3], f32)) {
+fn raster_rows(
+    w: usize,
+    ry0: usize,
+    ry1: usize,
+    v: [(f32, f32, f32); 3],
+    mut f: impl FnMut(usize, usize, [f32; 3], f32),
+) {
     let [a, b, c] = v;
     let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
     if area.abs() < 1e-9 || !area.is_finite() {
@@ -88,8 +99,8 @@ fn raster_tri(w: usize, h: usize, v: [(f32, f32, f32); 3], mut f: impl FnMut(usi
     let inv = 1.0 / area;
     let minx = a.0.min(b.0).min(c.0).floor().max(0.0) as i64;
     let maxx = (a.0.max(b.0).max(c.0).ceil() as i64).min(w as i64 - 1);
-    let miny = a.1.min(b.1).min(c.1).floor().max(0.0) as i64;
-    let maxy = (a.1.max(b.1).max(c.1).ceil() as i64).min(h as i64 - 1);
+    let miny = (a.1.min(b.1).min(c.1).floor().max(0.0) as i64).max(ry0 as i64);
+    let maxy = (a.1.max(b.1).max(c.1).ceil() as i64).min(ry1 as i64 - 1);
     if minx > maxx || miny > maxy {
         return;
     }
@@ -125,9 +136,10 @@ fn raster_tri(w: usize, h: usize, v: [(f32, f32, f32); 3], mut f: impl FnMut(usi
         let x0 = ((lo - 0.5).floor() as i64 - 1).max(minx);
         let x1 = ((hi - 0.5).ceil() as i64 + 1).min(maxx);
         for px in x0..=x1 {
+            // the edge functions are linear along the row: l = k + s * x
             let x = px as f32 + 0.5;
-            let l0 = ((c.0 - b.0) * (y - b.1) - (c.1 - b.1) * (x - b.0)) * inv;
-            let l1 = ((a.0 - c.0) * (y - c.1) - (a.1 - c.1) * (x - c.0)) * inv;
+            let l0 = ks[0] + ss[0] * x;
+            let l1 = ks[1] + ss[1] * x;
             let l2 = 1.0 - l0 - l1;
             if l0 < -1e-6 || l1 < -1e-6 || l2 < -1e-6 {
                 continue;
@@ -137,7 +149,8 @@ fn raster_tri(w: usize, h: usize, v: [(f32, f32, f32); 3], mut f: impl FnMut(usi
             if s <= 0.0 {
                 continue;
             }
-            f(px as usize, py as usize, [q[0] / s, q[1] / s, q[2] / s], 1.0 / s);
+            let r = 1.0 / s;
+            f(px as usize, py as usize, [q[0] * r, q[1] * r, q[2] * r], r);
         }
     }
 }
@@ -192,7 +205,27 @@ pub struct GBuf {
     /// world position of the same surface point one frame earlier (moving meshes); motion vectors and
     /// TAA reprojection come from it
     pub prev: Vec<V3>,
+    /// visibility buffer: triangle (index into `tris`) and perspective-correct barycentrics per pixel
+    tid: Vec<u32>,
+    bc: Vec<[f32; 3]>,
+    tris: Vec<STri>,
+    bins: Vec<Vec<u32>>,
 }
+
+/// A screen-space triangle after the vertex stage: clipped vertices, screen positions (x, y, 1/w), material,
+/// normal-map frame, covered rows.
+#[derive(Clone, Copy)]
+struct STri {
+    v: [CV; 3],
+    s: [(f32, f32, f32); 3],
+    mat: u16,
+    bump: Option<(V3, V3)>,
+    y0: u32,
+    y1: u32,
+}
+
+/// Rows per raster band: each band is one pool task that rasterises the triangles binned to it.
+const BAND: usize = 8;
 
 struct ShadowMap {
     view: Mat4,
@@ -303,6 +336,7 @@ impl Renderer {
             uv: vec![[0.0; 2]; n],
             mat: vec![BG; n],
             prev: vec![V3::ZERO; n],
+            ..GBuf::default()
         };
         self.vel = vec![(0.0, 0.0); n];
         self.aogi = vec![(1.0, V3::ZERO); n];
@@ -380,6 +414,7 @@ impl Renderer {
                     uv: vec![[0.0; 2]; w * h],
                     mat: vec![BG; w * h],
                     prev: vec![V3::ZERO; w * h],
+                    ..GBuf::default()
                 };
             }
             raster_gbuf(&mut self.gl, w, h, scene, &fe, &prev_world, &vp, jitter, true);
@@ -697,9 +732,10 @@ fn raster_gbuf(
     jit: (f32, f32),
     glass: bool,
 ) {
-    g.depth.fill(f32::INFINITY);
-    g.mat.fill(BG);
     let near = scene.camera.near;
+    // 1. vertex stage: transform, project, clip against the near plane, fan into screen triangles
+    let mut tris = std::mem::take(&mut g.tris);
+    tris.clear();
     let mut poly = Vec::with_capacity(4);
     let (mut wp, mut wn, mut wpp) = (Vec::new(), Vec::new(), Vec::new());
     for (ni, node) in scene.nodes.iter().enumerate() {
@@ -721,49 +757,118 @@ fn raster_gbuf(
             let uv = |k: usize| geo.uv.get(k).copied().unwrap_or([0.0; 2]);
             let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k], uv: uv(k), pp: wpp[k] };
             let tri = [mk(t[0] as usize), mk(t[1] as usize), mk(t[2] as usize)];
-            let bump = scene.materials[mat as usize].maps.normal.as_deref().and_then(|tex| {
-                let (tan, up) = uv_frame(&tri)?;
-                Some((tex, scene.materials[mat as usize].maps.normal_scale, tan, up))
-            });
             if tri.iter().all(|v| v.c[3] < near) {
                 continue;
             }
+            let bump = scene.materials[mat as usize].maps.normal.as_ref().and_then(|_| uv_frame(&tri));
             clip_near(tri, near, &mut poly);
             if poly.len() < 3 {
                 continue;
             }
-            let scr: Vec<(f32, f32, f32)> = poly
-                .iter()
-                .map(|v| {
-                    let iw = 1.0 / v.c[3];
-                    ((v.c[0] * iw * 0.5 + 0.5) * w as f32 + jit.0, (0.5 - v.c[1] * iw * 0.5) * h as f32 + jit.1, iw)
-                })
-                .collect();
+            let scr = |v: &CV| {
+                let iw = 1.0 / v.c[3];
+                ((v.c[0] * iw * 0.5 + 0.5) * w as f32 + jit.0, (0.5 - v.c[1] * iw * 0.5) * h as f32 + jit.1, iw)
+            };
             for k in 1..poly.len() - 1 {
-                let (a, b, c) = (&poly[0], &poly[k], &poly[k + 1]);
-                raster_tri(w, h, [scr[0], scr[k], scr[k + 1]], |x, y, bc, z| {
-                    let i = y * w + x;
-                    if z < g.depth[i] {
-                        g.depth[i] = z;
-                        g.pos[i] = a.wp * bc[0] + b.wp * bc[1] + c.wp * bc[2];
-                        g.prev[i] = a.pp * bc[0] + b.pp * bc[1] + c.pp * bc[2];
-                        let n = (a.n * bc[0] + b.n * bc[1] + c.n * bc[2]).norm();
-                        g.opos[i] = a.op * bc[0] + b.op * bc[1] + c.op * bc[2];
-                        let uv = [
-                            a.uv[0] * bc[0] + b.uv[0] * bc[1] + c.uv[0] * bc[2],
-                            a.uv[1] * bc[0] + b.uv[1] * bc[1] + c.uv[1] * bc[2],
-                        ];
-                        g.nrm[i] = match bump {
-                            Some((tex, k, tan, up)) => bump_normal(n, tan, up, tex.sample(uv[0], uv[1]), k),
-                            None => n,
-                        };
-                        g.uv[i] = uv;
-                        g.mat[i] = mat;
-                    }
-                });
+                let s = [scr(&poly[0]), scr(&poly[k]), scr(&poly[k + 1])];
+                let (x0, x1) = (s[0].0.min(s[1].0).min(s[2].0), s[0].0.max(s[1].0).max(s[2].0));
+                let (y0, y1) = (s[0].1.min(s[1].1).min(s[2].1), s[0].1.max(s[1].1).max(s[2].1));
+                // off-screen (or NaN) triangles never reach a band
+                if !(x1 >= 0.0 && x0 <= w as f32 && y1 >= 0.0 && y0 <= h as f32) {
+                    continue;
+                }
+                let (y0, y1) = (y0.floor().max(0.0) as u32, (y1.ceil() as u32).min(h as u32 - 1));
+                tris.push(STri { v: [poly[0], poly[k], poly[k + 1]], s, mat, bump, y0, y1 });
             }
         }
     }
+    // 2. bin triangles by row band (in submission order, so equal depths resolve as before)
+    let nb = h.div_ceil(BAND);
+    g.bins.truncate(nb);
+    g.bins.resize_with(nb, Vec::new);
+    g.bins.iter_mut().for_each(Vec::clear);
+    for (ti, t) in tris.iter().enumerate() {
+        for bin in &mut g.bins[t.y0 as usize / BAND..=t.y1 as usize / BAND] {
+            bin.push(ti as u32);
+        }
+    }
+    // 3. raster, one band per task: depth, triangle id and barycentrics only
+    g.tid.resize(w * h, u32::MAX);
+    g.bc.resize(w * h, [0.0; 3]);
+    {
+        let (dp, tp, bp) = (SendPtr(g.depth.as_mut_ptr()), SendPtr(g.tid.as_mut_ptr()), SendPtr(g.bc.as_mut_ptr()));
+        let (tris, bins) = (&tris, &g.bins);
+        crate::pool::global().run(nb, &|b| {
+            let (r0, r1) = (b * BAND, ((b + 1) * BAND).min(h));
+            let (s, n) = (r0 * w, (r1 - r0) * w);
+            // SAFETY: bands cover disjoint row ranges; the buffers are not otherwise touched until `run` returns.
+            let (depth, tid, bc) = unsafe {
+                (
+                    std::slice::from_raw_parts_mut(dp.get().add(s), n),
+                    std::slice::from_raw_parts_mut(tp.get().add(s), n),
+                    std::slice::from_raw_parts_mut(bp.get().add(s), n),
+                )
+            };
+            depth.fill(f32::INFINITY);
+            tid.fill(u32::MAX);
+            for &ti in &bins[b] {
+                raster_rows(w, r0, r1, tris[ti as usize].s, |x, y, q, z| {
+                    let i = (y - r0) * w + x;
+                    if z < depth[i] {
+                        depth[i] = z;
+                        tid[i] = ti;
+                        bc[i] = q;
+                    }
+                });
+            }
+        });
+    }
+    // 4. resolve: interpolate attributes once per visible pixel (no overdraw cost, one normal-map fetch)
+    {
+        let ptrs = (
+            SendPtr(g.pos.as_mut_ptr()),
+            SendPtr(g.prev.as_mut_ptr()),
+            SendPtr(g.nrm.as_mut_ptr()),
+            SendPtr(g.opos.as_mut_ptr()),
+            SendPtr(g.uv.as_mut_ptr()),
+        );
+        let (tris, tid, bc) = (&tris, &g.tid, &g.bc);
+        par_rows(&mut g.mat, w, |y, mrow| {
+            for (x, mo) in mrow.iter_mut().enumerate() {
+                let i = y * w + x;
+                let t = tid[i];
+                if t == u32::MAX {
+                    *mo = BG;
+                    continue;
+                }
+                let t = &tris[t as usize];
+                let [l0, l1, l2] = bc[i];
+                let [a, b, c] = &t.v;
+                let n = (a.n * l0 + b.n * l1 + c.n * l2).norm();
+                let uv = [a.uv[0] * l0 + b.uv[0] * l1 + c.uv[0] * l2, a.uv[1] * l0 + b.uv[1] * l1 + c.uv[1] * l2];
+                let nrm = match t.bump {
+                    Some((tan, up)) => {
+                        let maps = &scene.materials[t.mat as usize].maps;
+                        match maps.normal.as_deref() {
+                            Some(tex) => bump_normal(n, tan, up, tex.sample(uv[0], uv[1]), maps.normal_scale),
+                            None => n,
+                        }
+                    }
+                    None => n,
+                };
+                // SAFETY: pixel `i` belongs to this row only; `par_rows` hands out disjoint rows.
+                unsafe {
+                    *ptrs.0.get().add(i) = a.wp * l0 + b.wp * l1 + c.wp * l2;
+                    *ptrs.1.get().add(i) = a.pp * l0 + b.pp * l1 + c.pp * l2;
+                    *ptrs.2.get().add(i) = nrm;
+                    *ptrs.3.get().add(i) = a.op * l0 + b.op * l1 + c.op * l2;
+                    *ptrs.4.get().add(i) = uv;
+                }
+                *mo = t.mat;
+            }
+        });
+    }
+    g.tris = tris;
 }
 
 /// World-space directions of +u and of the image's "up" (-v) across a triangle, for tangent-space normal
@@ -827,7 +932,9 @@ fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3) -> ShadowMap {
     let proj = Mat4::ortho(-r, r, -r, r, 0.01, r * 4.0);
     let vp = proj.mul(&view);
     let s = SHADOW_SIZE;
-    let mut depth = vec![f32::INFINITY; s * s];
+    // vertex stage, then caster triangles binned into row bands rasterised in parallel (a depth minimum does
+    // not depend on triangle order)
+    let mut tris: Vec<[(f32, f32, f32); 3]> = Vec::new();
     for (ni, node) in scene.nodes.iter().enumerate() {
         if !node.visible || !node.cast_shadow {
             continue;
@@ -844,16 +951,40 @@ fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3) -> ShadowMap {
                 ((cl[0] * 0.5 + 0.5) * s as f32, (0.5 - cl[1] * 0.5) * s as f32, d)
             })
             .collect();
-        for t in &geo.tri {
-            let (a, b, cc) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]);
-            raster_tri(s, s, [(a.0, a.1, 1.0), (b.0, b.1, 1.0), (cc.0, cc.1, 1.0)], |x, y, bc, _| {
-                let d = a.2 * bc[0] + b.2 * bc[1] + cc.2 * bc[2];
-                let i = y * s + x;
-                if d < depth[i] {
-                    depth[i] = d;
-                }
-            });
+        tris.extend(geo.tri.iter().map(|t| [pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]));
+    }
+    const SB: usize = 16;
+    let nb = s / SB;
+    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
+    for (k, t) in tris.iter().enumerate() {
+        let (y0, y1) = (t[0].1.min(t[1].1).min(t[2].1), t[0].1.max(t[1].1).max(t[2].1));
+        if !(y1 >= 0.0 && y0 < s as f32) {
+            continue;
         }
+        let (b0, b1) = ((y0.max(0.0) as usize / SB).min(nb - 1), (y1.min(s as f32 - 1.0) as usize / SB).min(nb - 1));
+        for b in &mut bins[b0..=b1] {
+            b.push(k as u32);
+        }
+    }
+    let mut depth = vec![f32::INFINITY; s * s];
+    {
+        let dp = SendPtr(depth.as_mut_ptr());
+        let (tris, bins) = (&tris, &bins);
+        crate::pool::global().run(nb, &|b| {
+            let r0 = b * SB;
+            // SAFETY: each band owns rows r0..r0+SB of `depth`; nothing else touches it until `run` returns.
+            let band = unsafe { std::slice::from_raw_parts_mut(dp.get().add(r0 * s), SB * s) };
+            for &k in &bins[b] {
+                let [a, bb, cc] = tris[k as usize];
+                raster_rows(s, r0, r0 + SB, [(a.0, a.1, 1.0), (bb.0, bb.1, 1.0), (cc.0, cc.1, 1.0)], |x, y, bc, _| {
+                    let d = a.2 * bc[0] + bb.2 * bc[1] + cc.2 * bc[2];
+                    let i = (y - r0) * s + x;
+                    if d < band[i] {
+                        band[i] = d;
+                    }
+                });
+            }
+        });
     }
     ShadowMap { view, vp, depth, texel: 2.0 * r / s as f32 }
 }
