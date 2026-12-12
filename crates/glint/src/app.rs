@@ -149,6 +149,20 @@ mod live {
                 render::background_display(scene),
                 &mut cells,
             );
+            // fade in on every scene start (hides TAA warm-up) and out before a cycle switch
+            let el = now_s - scene_start;
+            let mut fade = (el / 0.6).min(1.0);
+            if let Some(c) = opts.cycle.filter(|_| savers.len() > 1) {
+                fade = fade.min(((c - el) / 0.6).max(0.0));
+            }
+            if fade < 1.0 {
+                let k = fade * fade * (3.0 - 2.0 * fade);
+                let dim = |c: [u8; 3]| c.map(|v| (v as f32 * k).round() as u8);
+                for c in cells.iter_mut() {
+                    c.fg = dim(c.fg);
+                    c.bg = dim(c.bg);
+                }
+            }
             if opts.stats {
                 let tm = r.times;
                 let line = format!(
