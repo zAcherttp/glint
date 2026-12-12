@@ -175,6 +175,7 @@ pub struct Renderer {
     g: GBuf,
     aogi: Vec<(f32, V3)>,
     refl: Vec<(V3, f32)>,
+    vol_half: Vec<(V3, f32, f32)>,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
     shadow_maps: Vec<Option<ShadowMap>>,
@@ -202,6 +203,7 @@ impl Renderer {
             g: GBuf::default(),
             aogi: Vec::new(),
             refl: Vec::new(),
+            vol_half: Vec::new(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
             shadow_maps: Vec::new(),
@@ -391,9 +393,48 @@ impl Renderer {
             let (g, fe, sh) = (&self.g, &fe, &shadows);
             let basis = cam_basis(scene, fe, w as f32 / (h as f32 * self.pixel_aspect));
             let frame = self.frame;
+            // march at half resolution (one pixel of each 2x2 block, rotating per frame so TAA sees them
+            // all), then upsample with depth-aware bilinear weights
+            let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+            self.vol_half.resize(hw * hh, (V3::ZERO, 1.0, 0.0));
+            let (ox, oy) = ((frame & 1) as usize, ((frame >> 1) & 1) as usize);
+            par_rows(&mut self.vol_half, hw, |hy, row| {
+                for (hx, o) in row.iter_mut().enumerate() {
+                    let (x, y) = ((hx * 2 + ox).min(w - 1), (hy * 2 + oy).min(h - 1));
+                    let (s, t) = volume(scene, fe, sh, g, &basis, x, y, w, h, frame);
+                    *o = (s, t, g.depth[y * w + x]);
+                }
+            });
+            let vh = &self.vol_half;
             par_rows(&mut self.lit, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = volume(scene, fe, sh, g, &basis, x, y, w, h, frame, *o);
+                    let z = g.depth[y * w + x];
+                    let fx = ((x as f32 - 0.5) * 0.5).clamp(0.0, (hw - 1) as f32);
+                    let fy = ((y as f32 - 0.5) * 0.5).clamp(0.0, (hh - 1) as f32);
+                    let (x0, y0) = (fx as usize, fy as usize);
+                    let (x1, y1) = ((x0 + 1).min(hw - 1), (y0 + 1).min(hh - 1));
+                    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                    let (mut s, mut t, mut wsum) = (V3::ZERO, 0.0f32, 0.0f32);
+                    for (xx, yy, bw) in [
+                        (x0, y0, (1.0 - tx) * (1.0 - ty)),
+                        (x1, y0, tx * (1.0 - ty)),
+                        (x0, y1, (1.0 - tx) * ty),
+                        (x1, y1, tx * ty),
+                    ] {
+                        let (ss, tt, zz) = vh[yy * hw + xx];
+                        let dz = if z.is_finite() && zz.is_finite() {
+                            (z - zz).abs() / z.max(1e-3)
+                        } else if z.is_finite() != zz.is_finite() {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let wt = bw * (-dz * 20.0).exp() + 1e-4;
+                        s += ss * wt;
+                        t += tt * wt;
+                        wsum += wt;
+                    }
+                    *o = *o * (t / wsum) + s / wsum;
                 }
             });
         }
@@ -1442,8 +1483,7 @@ fn volume(
     w: usize,
     h: usize,
     frame: u32,
-    lit: V3,
-) -> V3 {
+) -> (V3, f32) {
     let vol = &scene.env.volume;
     let i = y * w + x;
     let eye = fe.eye;
@@ -1502,7 +1542,7 @@ fn volume(
             break;
         }
     }
-    lit * trans + scat
+    (scat, trans)
 }
 
 /// Background sky: the environment gradient plus a soft disc for each directional light.

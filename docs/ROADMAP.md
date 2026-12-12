@@ -43,6 +43,7 @@ Content
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning
 - [x] Persistent worker pool (no per-pass thread spawn)
+- [x] Volume pass at half resolution with depth-aware upsample
 - [ ] Frame budget governor per stage (drop AO samples before resolution)
 - [ ] Idle mode: when the image is converged and static, drop to 2 fps and send nothing
 
