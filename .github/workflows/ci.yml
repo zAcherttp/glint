@@ -20,6 +20,11 @@ jobs:
       - run: cargo test --release --workspace
       - name: engine without the terminal layer (embedding, WASM, ports)
         run: cargo clippy --release -p glintfx --no-default-features -- -D warnings
+      - name: engine for wasm32
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --release -p glintfx --no-default-features --target wasm32-unknown-unknown -- -D warnings
       - name: upload golden diffs on failure
         if: failure()
         uses: actions/upload-artifact@v7

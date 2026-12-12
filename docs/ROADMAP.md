@@ -56,7 +56,9 @@ Engine
 ## v0.4 — real screensaver
 - [ ] Idle detection (start after N minutes of no input) via `glint daemon`
 - [ ] Windows `.scr` wrapper, macOS / Linux launch helpers, tmux `lock-command` (recipe in README)
-- [ ] Preset gallery page (WASM build renders the same frames into a `<pre>`)
+- [ ] Preset gallery page (WASM build renders the same frames into a `<pre>`). The engine already runs on
+      wasm32-unknown-unknown without the `term` feature: katana at 80x24 cells renders in ~4 ms a frame under
+      Node, single-threaded; stage timings read zero there (no clock).
 - [x] `glint record` to GIF or asciicast
 
 ## v1.0 — Blood port

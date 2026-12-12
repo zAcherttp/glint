@@ -3,7 +3,23 @@
 
 use crate::math::*;
 use crate::scene::*;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+
+/// Stage timer. wasm32-unknown-unknown has no clock (`std::time::Instant::now` panics there), so in the
+/// browser the stage timings read zero.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+struct Instant;
+#[cfg(target_arch = "wasm32")]
+impl Instant {
+    fn now() -> Instant {
+        Instant
+    }
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
 
 pub const BG: u16 = u16::MAX;
 const SHADOW_SIZE: usize = 512;
