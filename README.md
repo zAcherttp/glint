@@ -106,6 +106,15 @@ override any preset key without editing the file: `glint orbs --set render:ssr=1
  ASCII mode takes a character ramp: `glint aurora --mode ascii --set render:ramp=blocks` (also `short`, `long`, or
 your own, darkest first: `--set 'render:ramp=" .oO@"'`).
 
+The same presets with `--mode ascii`:
+
+<p align="center">
+  <img src="docs/media/katana-ascii.gif" width="49%" alt="katana in ASCII mode"> <img src="docs/media/neon-ascii.gif" width="49%" alt="neon in ASCII mode">
+  <img src="docs/media/koi-ascii.gif" width="49%" alt="koi in ASCII mode"> <img src="docs/media/lava-ascii.gif" width="49%" alt="lava in ASCII mode">
+  <img src="docs/media/monolith-ascii.gif" width="49%" alt="monolith in ASCII mode"> <img src="docs/media/planet-ascii.gif" width="49%" alt="planet in ASCII mode">
+  <img src="docs/media/clockwork-ascii.gif" width="49%" alt="clockwork in ASCII mode"> <img src="docs/media/aurora-ascii.gif" width="49%" alt="aurora in ASCII mode">
+</p>
+
 ## In the browser
 
 `web/` is a preset gallery: the same engine and cells, compiled to WebAssembly (no bindgen, ~360 KB) and drawn
