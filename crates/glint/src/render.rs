@@ -228,10 +228,19 @@ struct STri {
 const BAND: usize = 8;
 
 struct ShadowMap {
-    view: Mat4,
-    vp: Mat4,
     depth: Vec<f32>,
     texel: f32,
+    /// world -> (map x pixel, map y pixel, light-space depth): the map is orthographic, so this is affine;
+    /// three rows of (weights, offset) replace a 4x4 projection plus a view transform per lookup
+    rows: [(V3, f32); 3],
+}
+
+impl ShadowMap {
+    #[inline]
+    fn map(&self, p: V3) -> (f32, f32, f32) {
+        let [x, y, d] = self.rows;
+        (x.0.dot(p) + x.1, y.0.dot(p) + y.1, d.0.dot(p) + d.1)
+    }
 }
 
 #[derive(Clone)]
@@ -267,6 +276,8 @@ pub struct Renderer {
     half_aogi: Vec<(f32, V3)>,
     half_refl: Vec<(V3, f32)>,
     half_key: Vec<(f32, V3)>,
+    /// TAA scratch: the lit frame in YCoCg
+    ycc: Vec<V3>,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
     shadow_maps: Vec<Option<ShadowMap>>,
@@ -303,6 +314,7 @@ impl Renderer {
             half_aogi: Vec::new(),
             half_refl: Vec::new(),
             half_key: Vec::new(),
+            ycc: Vec::new(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
             shadow_maps: Vec::new(),
@@ -658,15 +670,20 @@ impl Renderer {
 
         // 5. TAA
         let t0 = Instant::now();
-        if cfg.taa {
+        if cfg.taa && self.hist_valid {
             let lit = &self.lit;
-            let hist = &self.hist;
-            let g = &self.g;
-            let hv = self.hist_valid;
-            let pvp = self.prev_vp;
+            self.ycc.resize(w * h, V3::ZERO);
+            par_rows(&mut self.ycc, w, |y, row| {
+                for (o, &c) in row.iter_mut().zip(&lit[y * w..]) {
+                    *o = ycocg(c);
+                }
+            });
+            let (ycc, hist, g, pvp) = (&self.ycc, &self.hist, &self.g, self.prev_vp);
             par_rows(&mut self.hist_next, w, |y, row| {
+                let r = |yy: usize| &ycc[yy * w..(yy + 1) * w];
+                let rows = [r(y.saturating_sub(1)), r(y), r((y + 1).min(h - 1))];
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = taa(lit, hist, g, hv, &pvp, w, h, x, y);
+                    *o = taa(lit, rows, hist, g, &pvp, w, h, x, y);
                 }
             });
             std::mem::swap(&mut self.hist, &mut self.hist_next);
@@ -1075,15 +1092,17 @@ fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3) -> ShadowMap {
             }
         });
     }
-    ShadowMap { view, vp, depth, texel: 2.0 * r / s as f32 }
+    let (m, v, hs) = (&vp.m, &view.m, s as f32 * 0.5);
+    let rows = [
+        (v3(m[0], m[4], m[8]) * hs, (m[12] + 1.0) * hs),
+        (v3(m[1], m[5], m[9]) * -hs, (1.0 - m[13]) * hs),
+        (v3(-v[2], -v[6], -v[10]), -v[14]),
+    ];
+    ShadowMap { depth, texel: 2.0 * r / s as f32, rows }
 }
 
 fn shadow_lookup(sm: &ShadowMap, p: V3, n: V3, rot: f32) -> f32 {
-    let p = p + n * (sm.texel * 1.5);
-    let cl = sm.vp.project(p);
-    let d = -sm.view.point(p).z;
-    let s = SHADOW_SIZE as f32;
-    let (sx, sy) = ((cl[0] * 0.5 + 0.5) * s, (0.5 - cl[1] * 0.5) * s);
+    let (sx, sy, d) = sm.map(p + n * (sm.texel * 1.5));
     let bias = sm.texel * 1.5;
     let (sn, cs) = rot.sin_cos();
     let mut lit = 0.0;
@@ -1610,19 +1629,18 @@ fn sample_bilinear(buf: &[V3], w: usize, h: usize, x: f32, y: f32) -> V3 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usize, x: usize, y: usize) -> V3 {
+/// `ycc` is `lit` converted to YCoCg once per pixel (the 3x3 box below would otherwise convert each pixel nine
+/// times); `rows` are its rows y-1, y, y+1, clamped at the image edge.
+#[allow(clippy::too_many_arguments)]
+fn taa(lit: &[V3], rows: [&[V3]; 3], hist: &[V3], g: &GBuf, pvp: &Mat4, w: usize, h: usize, x: usize, y: usize) -> V3 {
     let i = y * w + x;
-    // tonemap-ish weighting keeps bright pixels from dominating the clamp box
     let cur = lit[i];
-    if !hv {
-        return cur;
-    }
     let (mut mn, mut mx) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
     let (mut m1, mut m2) = (V3::ZERO, V3::ZERO);
-    for dy in -1i64..=1 {
-        for dx in -1i64..=1 {
-            let (xx, yy) = ((x as i64 + dx).clamp(0, w as i64 - 1), (y as i64 + dy).clamp(0, h as i64 - 1));
-            let c = ycocg(lit[yy as usize * w + xx as usize]);
+    let xs = [x.saturating_sub(1), x, (x + 1).min(w - 1)];
+    for row in rows {
+        for &xx in &xs {
+            let c = row[xx];
             mn = mn.min(c);
             mx = mx.max(c);
             m1 += c;
@@ -1644,7 +1662,8 @@ fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usi
     if px < 0.0 || py < 0.0 || px >= w as f32 || py >= h as f32 {
         return cur;
     }
-    let hc = ycocg(sample_bilinear(hist, w, h, px, py));
+    let hs = sample_bilinear(hist, w, h, px, py);
+    let hc = ycocg(hs);
     // widen a little so converged, noise-free history is not over-clamped
     let pad = (mx - mn) * 0.1;
     let lo = (mean - sigma).max(mn) - pad;
@@ -1655,11 +1674,11 @@ fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usi
     let ext = (hi - lo) * 0.5;
     let r = |a: f32, e: f32| if a.abs() > e { e.max(1e-5) / a.abs() } else { 1.0 };
     let k = r(d.x, ext.x).min(r(d.y, ext.y)).min(r(d.z, ext.z));
-    let hc = centre + d * k;
+    let hr = rgb(centre + d * k);
     // faster blend where the history had to move a lot (disocclusion, motion)
-    let moved = (sample_bilinear(hist, w, h, px, py) - rgb(hc)).len() / (rgb(hc).len() + 0.05);
+    let moved = (hs - hr).len() / (hr.len() + 0.05);
     let alpha = 0.1 + 0.25 * moved.min(1.0);
-    rgb(hc).lerp(cur, alpha).max(V3::ZERO)
+    hr.lerp(cur, alpha).max(V3::ZERO)
 }
 
 fn downsample(src: &[V3], w: usize, h: usize) -> (Vec<V3>, usize, usize) {
@@ -1977,13 +1996,11 @@ fn cam_basis(scene: &Scene, fe: &FrameEval, aspect: f32) -> CamBasis {
 /// One shadow-map tap (no filtering): 1 = lit.
 #[inline]
 fn shadow_tap(sm: &ShadowMap, p: V3) -> f32 {
-    let cl = sm.vp.project(p);
-    let s = SHADOW_SIZE as f32;
-    let (x, y) = (((cl[0] * 0.5 + 0.5) * s) as i64, ((0.5 - cl[1] * 0.5) * s) as i64);
+    let (fx, fy, d) = sm.map(p);
+    let (x, y) = (fx as i64, fy as i64);
     if x < 0 || y < 0 || x >= SHADOW_SIZE as i64 || y >= SHADOW_SIZE as i64 {
         return 1.0;
     }
-    let d = -sm.view.point(p).z;
     if sm.depth[y as usize * SHADOW_SIZE + x as usize] >= d - sm.texel * 2.0 {
         1.0
     } else {
@@ -2021,7 +2038,10 @@ fn volume(
     let dt = dist / steps as f32;
     let jitter = u01(hash2(i as u32, frame.wrapping_mul(7919)));
     let gg = vol.anisotropy;
-    let phase = |c: f32| (1.0 - gg * gg) / (4.0 * PI * (1.0 + gg * gg - 2.0 * gg * c).max(1e-4).powf(1.5));
+    let phase = |c: f32| {
+        let q = (1.0 + gg * gg - 2.0 * gg * c).max(1e-4);
+        (1.0 - gg * gg) / (4.0 * PI * q * q.sqrt()) // q^1.5 without powf
+    };
     let mut trans = 1.0f32;
     let mut scat = V3::ZERO;
     for k in 0..steps {

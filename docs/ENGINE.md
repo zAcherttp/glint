@@ -81,7 +81,8 @@ maps: TAA averages the shimmer of distant texels.
 ### 3.3 Shadows
 - Each light with `shadow = on` gets a 512x512 orthographic depth map fitted to the casters. Maps are rebuilt
   only when a caster or the light moved (hash of transforms). Casters are binned into 16-row bands and
-  rasterised in parallel (a depth minimum does not depend on order).
+  rasterised in parallel (a depth minimum does not depend on order). The map is orthographic, so world ->
+  (map x, map y, depth) is affine: each map keeps three rows and a lookup is 9 multiply-adds.
 - Lookup: 4-tap PCF on a per-pixel rotated disc (blue-noise index + frame), so TAA resolves it into soft shadows.
 
 ### 3.4 Lighting (deferred)

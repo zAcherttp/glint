@@ -40,6 +40,8 @@
 - AO/GI and SSR traced at half resolution with a joint bilateral upsample; single-division GGX; point lights
   culled by range before any math; bloom and DoF reworked (parallel separable blur, tap tables). From the
   start of this pass: planet 6.7 -> 4.0 ms, orbs 8.1 -> 5.6, clockwork 6.8 -> 4.8 at 240x70.
+- Shadow lookups through a precomputed affine map, volume phase without `powf` (monolith light 11.1 -> 7.3 ms
+  single-threaded); TAA converts the frame to YCoCg once instead of nine times per pixel (3.0 -> 1.8 ms).
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
