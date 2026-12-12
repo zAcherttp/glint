@@ -112,14 +112,21 @@ impl Bits<'_> {
             v
         }
     }
-    /// Drop buffered bits and step over an RSTn marker.
+    /// Drop buffered bits and step over an RSTn marker. Any other marker ends the search without being
+    /// consumed (a missing RSTn must not swallow the next scan header); the bit reader then feeds zeros.
     fn restart(&mut self) {
         self.buf = 0;
         self.cnt = 0;
         while self.pos + 1 < self.d.len() {
-            if self.d[self.pos] == 0xFF && (0xD0..=0xD7).contains(&self.d[self.pos + 1]) {
-                self.pos += 2;
-                return;
+            if self.d[self.pos] == 0xFF {
+                match self.d[self.pos + 1] {
+                    0xD0..=0xD7 => {
+                        self.pos += 2;
+                        return;
+                    }
+                    0x00 | 0xFF => {}
+                    _ => return,
+                }
             }
             self.pos += 1;
         }
@@ -141,6 +148,8 @@ struct Comp {
     decoded: bool,
     /// progressive only: quantised coefficients, 64 per block in natural order, `bw * bh` blocks
     coefs: Vec<i32>,
+    /// progressive only: the quantisation table as it was at this component's first scan
+    q: Option<[u16; 64]>,
 }
 
 fn idct_table() -> [[f32; 8]; 8] {
@@ -301,6 +310,7 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                         ta: 0,
                         decoded: false,
                         coefs: Vec::new(),
+                        q: None,
                     });
                 }
                 hmax = comps.iter().map(|c| c.h).max().unwrap_or(1);
@@ -344,6 +354,10 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                     }
                     if spec.ss > 0 && sc.len() != 1 {
                         return Err("jpeg: interleaved AC scan".into());
+                    }
+                    for &ci in &sc {
+                        let tq = comps[ci].tq;
+                        comps[ci].q.get_or_insert(qt[tq]);
                     }
                     at = scan_prog(d, at, &mut comps, &sc, &dc, &ac, restart, w, h, hmax, vmax, spec)?;
                 } else {
@@ -616,7 +630,7 @@ fn scan_prog(
 
 /// Dequantise and inverse-transform a progressive component's coefficients into its sample plane.
 fn finish_coefs(c: &mut Comp, qt: &[[u16; 64]; 4], t: &[[f32; 8]; 8]) {
-    let q = &qt[c.tq];
+    let q = c.q.unwrap_or(qt[c.tq]);
     let stride = c.bw * 8;
     let mut coef = [0.0f32; 64];
     for bly in 0..c.bh {

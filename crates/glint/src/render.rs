@@ -711,8 +711,16 @@ fn uv_frame(t: &[CV; 3]) -> Option<(V3, V3)> {
 /// Perturb the interpolated normal `n` by a tangent-space normal-map texel (0..1 per channel), with the
 /// frame Gram-Schmidt-orthogonalised against `n` at this pixel.
 pub(crate) fn bump_normal(n: V3, tan: V3, up: V3, texel: V3, scale: f32) -> V3 {
-    let t = (tan - n * n.dot(tan)).norm();
-    let b = (up - n * n.dot(up) - t * t.dot(up)).norm();
+    let t = tan - n * n.dot(tan);
+    if t.dot(t) < 1e-12 {
+        return n; // tangent along the normal (a sliver): no usable frame
+    }
+    let t = t.norm();
+    let b = up - n * n.dot(up) - t * t.dot(up);
+    if b.dot(b) < 1e-12 {
+        return n;
+    }
+    let b = b.norm();
     let m = texel * 2.0 - V3::splat(1.0);
     let p = t * (m.x * scale) + b * (m.y * scale) + n * m.z.max(0.0);
     if p.dot(p) > 1e-12 && p.x.is_finite() {
