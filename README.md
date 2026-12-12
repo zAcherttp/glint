@@ -88,6 +88,7 @@ override any preset key without editing the file: `glint orbs --set render:ssr=1
 ## Docs
 - [docs/ENGINE.md](docs/ENGINE.md): pipeline and design
 - [docs/ROADMAP.md](docs/ROADMAP.md): what's next, including the port to Blood
+- [tests/golden/README.md](tests/golden/README.md): the conformance suite a port must pass
 - [docs/KATANA_LOOK.md](docs/KATANA_LOOK.md): how the first preset was built
 
 MIT licensed.
