@@ -10,7 +10,8 @@ Status key: done, next, later.
 - GGX + Lambert, directional / point / spot / softbox lights, emissive proxy lights
 - Shadow maps with rotated PCF, SSAO, one-bounce SSGI from the previous frame
 - TAA with reprojection + YCoCg clamp, particles, bloom, AgX / ACES, grade, vignette
-- Glyph modes: half-block (+ brightness dither `levels`), braille, halftone, ASCII; truecolor / 256 / 16
+- Glyph modes: half-block (+ brightness dither `levels`), quadrant, braille, halftone, ASCII (named or literal ramps),
+  shape-matched ASCII (`shape`); truecolor / 256 / 16
 - Diff presenter with synchronized output, dynamic resolution
 - `.glint` preset format, builders (box, sphere, torus, cylinder, cone, plane, capsule, lathe, extrude, sweep), OBJ
 - CLI: run, list, new, snap, bench; presets `katana`, `orbs`
