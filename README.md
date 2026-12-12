@@ -82,7 +82,8 @@ Full example: [crates/glint/examples/ring.rs](crates/glint/examples/ring.rs)
 | `glint bench PRESET` | per-stage timings |
 
 Flags: `--mode half|quad|braille|halftone|ascii`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
-`--size COLSxROWS`, `--stats`, `--cycle SECONDS`, `--time-scale X`.
+`--size COLSxROWS`, `--stats`, `--cycle SECONDS`, `--time-scale X`, and `--set SECTION:KEY=VALUE` (repeatable) to
+override any preset key without editing the file: `glint orbs --set render:ssr=1 --set "material gold:base=#20ff40"`.
 
 ## Docs
 - [docs/ENGINE.md](docs/ENGINE.md): pipeline and design

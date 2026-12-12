@@ -34,6 +34,8 @@ FLAGS:
   --mode half|quad|braille|halftone|ascii   --color truecolor|256|16
   --fps N   --scale auto|0.3..1   --size COLSxROWS   --stats
   --cycle SECONDS   --time-scale X
+  --set SECTION:KEY=VALUE   override any preset key, repeatable: --set render:ssr=1
+                            --set \"material steel:roughness=0.3\"
 ";
 
 #[derive(Default, Clone)]
@@ -42,6 +44,8 @@ struct Overrides {
     color: Option<ColorDepth>,
     fps: Option<f32>,
     scale: Option<Option<f32>>,
+    /// `--set SECTION:KEY=VALUE`, in order
+    sets: Vec<String>,
 }
 
 impl Overrides {
@@ -118,6 +122,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 a.run.size = Some((c.parse().map_err(|_| "bad cols")?, r.parse().map_err(|_| "bad rows")?));
             }
             "--stats" => a.run.stats = true,
+            "--set" => a.ov.sets.push(val(&mut i)?.to_string()),
             "--cycle" => a.run.cycle = Some(num(val(&mut i)?)?.max(1.0)),
             "--time-scale" => a.run.time_scale = num(val(&mut i)?)?,
             "--t" => a.t = num(val(&mut i)?)?,
@@ -180,7 +185,7 @@ fn find_file(name: &str) -> Option<PathBuf> {
 fn open(name: &str, ov: &Overrides) -> Result<Box<dyn Saver>, String> {
     let ov2 = ov.clone();
     if let Some(f) = find_file(name) {
-        let s = PresetSaver::open(&f)?.with_tweak(move |s| ov2.apply(s));
+        let s = PresetSaver::open_with(&f, ov.sets.clone())?.with_tweak(move |s| ov2.apply(s));
         for w in &s.scene.warnings {
             eprintln!("warning [{}]: {w}", s.scene.name);
         }
@@ -190,7 +195,10 @@ fn open(name: &str, ov: &Overrides) -> Result<Box<dyn Saver>, String> {
         .iter()
         .find(|(n, _)| *n == name)
         .ok_or_else(|| format!("preset `{name}` not found (try `glint list`)"))?;
-    let mut s = glintfx::load_preset_str(src, Path::new("."))?;
+    let mut s = glintfx::load_preset_str_with(src, Path::new("."), &ov.sets)?;
+    for w in &s.warnings {
+        eprintln!("warning [{}]: {w}", s.name);
+    }
     ov.apply(&mut s);
     Ok(Box::new(s))
 }
