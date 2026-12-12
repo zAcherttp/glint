@@ -260,25 +260,9 @@ pub fn render_offscreen(scene: &Scene, cols: usize, rows: usize, t_end: f32, fra
     (r, cells)
 }
 
-/// 5x7 bitmaps (rows top-down, bit 4 = left) for the ASCII-mode ramp, so previews and GIFs show real glyphs.
+/// 5x7 bitmap of a printable ASCII character (see `font.rs`).
 fn glyph5x7(ch: char) -> Option<[u8; 7]> {
-    Some(match ch {
-        '.' => [0, 0, 0, 0, 0, 0, 0b00100],
-        ',' => [0, 0, 0, 0, 0, 0b00100, 0b01000],
-        ':' => [0, 0, 0b00100, 0, 0, 0b00100, 0],
-        ';' => [0, 0, 0b00100, 0, 0, 0b00100, 0b01000],
-        'i' => [0b00100, 0, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        't' => [0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110],
-        'f' => [0b00110, 0b01001, 0b01000, 0b11100, 0b01000, 0b01000, 0b01000],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '@' => [0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01111],
-        _ => return None,
-    })
+    crate::font::FONT5X7.iter().find(|g| g.0 == ch).map(|g| g.1)
 }
 
 /// Rasterise cells into an RGB image the way a terminal would show them (8x16 px per cell).
@@ -338,26 +322,6 @@ pub fn preview_rgb_sized(cells: &[Cell], cols: usize, rows: usize, CW: usize, CH
                     for x in 0..gw {
                         if r & (0x10 >> (x * 5 / gw)) != 0 {
                             put(cx * CW + x0 + x, cy * CH + y0 + y, c.fg);
-                        }
-                    }
-                }
-            } else if let Some((_, cov)) = crate::shapes::SHAPES.iter().find(|s| s.0 == c.ch && c.ch != ' ') {
-                // no bitmap, but a shape vector: each pixel stippled with the coverage of its nearest circle
-                const B4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-                for y in 0..CH {
-                    for x in 0..CW {
-                        let (u, v) = ((x as f32 + 0.5) / CW as f32, (y as f32 + 0.5) / CH as f32);
-                        let k = (0..6)
-                            .min_by(|&a, &b| {
-                                let d = |i: usize| {
-                                    let (cu, cv) = crate::shapes::SHAPE_CIRCLES[i];
-                                    (u - cu).powi(2) + ((v - cv) * 2.0).powi(2)
-                                };
-                                d(a).total_cmp(&d(b))
-                            })
-                            .unwrap_or(0);
-                        if (B4[(y * 4 / CH.max(1)) % 4][(x * 4 / CW.max(1)) % 4] as f32 + 0.5) / 16.0 < cov[k] * 1.6 {
-                            put(cx * CW + x, cy * CH + y, c.fg);
                         }
                     }
                 }

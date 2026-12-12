@@ -23,6 +23,7 @@
 - Split-tone colour grade: `tint_shadows`, `tint_mids`, `tint_highlights`.
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.
 - Screen-space contact shadows (`contact_shadows`), on in clockwork.
+- Previews and GIFs draw every printable ASCII character from a built-in 5x7 bitmap font.
 - `shape` mode: ASCII matched by glyph shape (six sampling circles per cell, coverage vectors measured from
   Cascadia Mono, directional and global contrast enhancement; flat cells fall back to the ramp), after Alex Harri's ASCII rendering article.
 - ASCII ramps: `ramp = standard|short|long|blocks` or any quoted string; previews draw unknown glyphs as stipples.
