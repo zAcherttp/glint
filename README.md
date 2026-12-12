@@ -31,6 +31,12 @@ glint list
 
 Any key exits; with `--mouse`, so does moving the mouse.
 
+Fast: a full 240x70-cell frame (240x140 lit pixels, every effect on) renders in 3-6 ms on a 6-core desktop
+CPU, and the frame loop makes zero heap allocations once warm (a test asserts it for every preset).
+Visibility-buffer raster in parallel row bands, half-resolution AO/GI/reflections with a bilateral upsample,
+affine shadow lookups, and an ANSI encoder that sends only changed cells and reuses the current pen colours.
+`glint bench PRESET` prints the per-stage timings.
+
 ## Real pixels
 
 Terminals with a graphics protocol get the frame itself instead of glyphs: `glint neon --mode sixel` (Windows

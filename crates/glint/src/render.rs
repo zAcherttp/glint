@@ -28,12 +28,16 @@ const AO_SAMPLES: usize = 6;
 // ---------- parallel rows ----------
 
 /// Worker threads (the calling thread included): every logical CPU up to 16, or `GLINT_THREADS`.
+/// Read once: every parallel pass asks, and an environment lookup allocates and takes a process-wide lock.
 pub fn threads() -> usize {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(n) = std::env::var("GLINT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
-        return n.clamp(1, 64);
-    }
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(16)
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(n) = std::env::var("GLINT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+            return n.clamp(1, 64);
+        }
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(16)
+    })
 }
 
 /// Run `f(y, row)` for every row of `buf` (width `w`) across threads.
@@ -209,7 +213,9 @@ pub struct GBuf {
     tid: Vec<u32>,
     bc: Vec<[f32; 3]>,
     tris: Vec<STri>,
-    bins: Vec<Vec<u32>>,
+    bins: Bins,
+    /// vertex-stage scratch: world positions, normals, last-frame positions, clipped polygon
+    vs: (Vec<V3>, Vec<V3>, Vec<V3>, Vec<CV>),
 }
 
 /// A screen-space triangle after the vertex stage: clipped vertices, screen positions (x, y, 1/w), material,
@@ -222,6 +228,49 @@ struct STri {
     bump: Option<(V3, V3)>,
     y0: u32,
     y1: u32,
+}
+
+/// Triangles binned by row band as one flat list (counting sort): `idx[start[b]..start[b + 1]]` are band b's
+/// triangles in submission order. One array instead of a list per band, so it stops reallocating once it has
+/// grown to the scene's size.
+#[derive(Default)]
+struct Bins {
+    start: Vec<u32>,
+    cur: Vec<u32>,
+    idx: Vec<u32>,
+}
+
+impl Bins {
+    /// Bin items `0..n`, item k covering bands `range(k)` (inclusive) of `nb`.
+    fn build(&mut self, nb: usize, n: usize, range: impl Fn(usize) -> Option<(usize, usize)>) {
+        self.start.clear();
+        self.start.resize(nb + 1, 0);
+        for k in 0..n {
+            if let Some((b0, b1)) = range(k) {
+                for b in b0..=b1 {
+                    self.start[b + 1] += 1;
+                }
+            }
+        }
+        for b in 0..nb {
+            self.start[b + 1] += self.start[b];
+        }
+        self.cur.clear();
+        self.cur.extend_from_slice(&self.start[..nb]);
+        self.idx.resize(self.start[nb] as usize, 0);
+        for k in 0..n {
+            if let Some((b0, b1)) = range(k) {
+                for b in b0..=b1 {
+                    self.idx[self.cur[b] as usize] = k as u32;
+                    self.cur[b] += 1;
+                }
+            }
+        }
+    }
+
+    fn band(&self, b: usize) -> &[u32] {
+        &self.idx[self.start[b] as usize..self.start[b + 1] as usize]
+    }
 }
 
 /// Rows per raster band: each band is one pool task that rasterises the triangles binned to it.
@@ -278,6 +327,11 @@ pub struct Renderer {
     half_key: Vec<(f32, V3)>,
     /// TAA scratch: the lit frame in YCoCg
     ycc: Vec<V3>,
+    /// reused every frame so the steady state does not touch the heap
+    prev_world: Vec<Mat4>,
+    fe: FrameEval,
+    shadow_scratch: ShadowScratch,
+    post_scratch: PostScratch,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
     shadow_maps: Vec<Option<ShadowMap>>,
@@ -315,6 +369,10 @@ impl Renderer {
             half_refl: Vec::new(),
             half_key: Vec::new(),
             ycc: Vec::new(),
+            prev_world: Vec::new(),
+            fe: FrameEval::default(),
+            shadow_scratch: ShadowScratch::default(),
+            post_scratch: PostScratch::default(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
             shadow_maps: Vec::new(),
@@ -385,7 +443,8 @@ impl Renderer {
 
     pub fn render(&mut self, scene: &Scene, t: f32, dt: f32) {
         let cfg = &scene.render;
-        let fe = scene.eval(t);
+        let mut fe = std::mem::take(&mut self.fe);
+        scene.eval_into(t, &mut fe);
         let (_, vp) = self.camera(scene, &fe);
         let (w, h) = (self.w, self.h);
         let jitter = if cfg.taa {
@@ -411,7 +470,8 @@ impl Renderer {
                 as u64
                 | 1;
             if shadows[i].is_none() || self.shadow_keys[i] != key {
-                shadows[i] = Some(build_shadow(scene, &fe, l.dir));
+                let old = shadows[i].take();
+                shadows[i] = Some(build_shadow(scene, &fe, l.dir, old, &mut self.shadow_scratch));
                 self.shadow_keys[i] = key;
             }
         }
@@ -420,7 +480,13 @@ impl Renderer {
         // 2. raster
         let t0 = Instant::now();
         // node transforms one frame back, for motion vectors
-        let prev_world = if dt > 0.0 { scene.eval(t - dt).world } else { fe.world.clone() };
+        let mut prev_world = std::mem::take(&mut self.prev_world);
+        if dt > 0.0 {
+            scene.world_into(t - dt, &mut prev_world);
+        } else {
+            prev_world.clear();
+            prev_world.extend_from_slice(&fe.world);
+        }
         raster_gbuf(&mut self.g, w, h, scene, &fe, &prev_world, &vp, jitter, false);
         let has_glass = scene.materials.iter().any(|m| m.transmission > 0.0);
         if has_glass {
@@ -438,6 +504,7 @@ impl Renderer {
             }
             raster_gbuf(&mut self.gl, w, h, scene, &fe, &prev_world, &vp, jitter, true);
         }
+        self.prev_world = prev_world;
         if !fe.sdfs.is_empty() {
             let aspect = w as f32 / (h as f32 * self.pixel_aspect);
             march_sdfs(&mut self.g, &mut self.sdf_hits, w, h, scene, &fe, aspect, jitter);
@@ -706,7 +773,8 @@ impl Renderer {
         if scene.camera.aperture > 0.0 {
             let focus = scene.camera.focus.unwrap_or_else(|| (fe.target - fe.eye).len()).max(0.01);
             let radius = scene.camera.aperture * h as f32 / 100.0;
-            dof(&self.hdr, &mut self.hist_next, &self.g.depth, w, h, focus, radius, self.pixel_aspect);
+            let cocs = &mut self.post_scratch.cocs;
+            dof(&self.hdr, &mut self.hist_next, &self.g.depth, w, h, focus, radius, self.pixel_aspect, cocs);
             // hist_next is free scratch here: TAA refills it next frame
             std::mem::swap(&mut self.hdr, &mut self.hist_next);
         }
@@ -718,17 +786,22 @@ impl Renderer {
             lens(&mut self.hdr, w, h, cfg.streaks, cfg.flare, cfg.bloom_threshold);
         }
         if cfg.bloom > 0.0 {
-            bloom(&mut self.hdr, w, h, cfg.bloom, cfg.bloom_threshold);
+            bloom(&mut self.hdr, w, h, cfg.bloom, cfg.bloom_threshold, &mut self.post_scratch);
         }
         grade(&self.hdr, &mut self.out, w, h, cfg, self.pixel_aspect, self.frame);
         self.times.post = ms(t0);
         self.shadow_maps = shadows;
+        self.fe = fe;
         self.frame = self.frame.wrapping_add(1);
     }
 
     fn step_particles(&mut self, scene: &Scene, fe: &FrameEval, t: f32, dt: f32) {
         if self.emit_acc.len() != scene.particles.len() {
             self.emit_acc = vec![0.0; scene.particles.len()];
+            // steady-state population is rate x lifetime (lifetimes go up to 1.4x `life`): reserve it once so
+            // the particle list never reallocates mid-animation
+            let cap: f32 = scene.particles.iter().map(|c| c.rate * c.life * 1.4 + 2.0).sum();
+            self.particles.reserve((cap.ceil() as usize).min(1 << 16));
         }
         let dt = dt.clamp(0.0, 0.1);
         for p in self.particles.iter_mut() {
@@ -842,8 +915,7 @@ fn raster_gbuf(
     // 1. vertex stage: transform, project, clip against the near plane, fan into screen triangles
     let mut tris = std::mem::take(&mut g.tris);
     tris.clear();
-    let mut poly = Vec::with_capacity(4);
-    let (mut wp, mut wn, mut wpp) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut wp, mut wn, mut wpp, mut poly) = std::mem::take(&mut g.vs);
     for (ni, node) in scene.nodes.iter().enumerate() {
         if !node.visible || (scene.materials[node.material].transmission > 0.0) != glass {
             continue;
@@ -890,14 +962,7 @@ fn raster_gbuf(
     }
     // 2. bin triangles by row band (in submission order, so equal depths resolve as before)
     let nb = h.div_ceil(BAND);
-    g.bins.truncate(nb);
-    g.bins.resize_with(nb, Vec::new);
-    g.bins.iter_mut().for_each(Vec::clear);
-    for (ti, t) in tris.iter().enumerate() {
-        for bin in &mut g.bins[t.y0 as usize / BAND..=t.y1 as usize / BAND] {
-            bin.push(ti as u32);
-        }
-    }
+    g.bins.build(nb, tris.len(), |k| Some((tris[k].y0 as usize / BAND, tris[k].y1 as usize / BAND)));
     // 3. raster, one band per task: depth, triangle id and barycentrics only
     g.tid.resize(w * h, u32::MAX);
     g.bc.resize(w * h, [0.0; 3]);
@@ -917,7 +982,7 @@ fn raster_gbuf(
             };
             depth.fill(f32::INFINITY);
             tid.fill(u32::MAX);
-            for &ti in &bins[b] {
+            for &ti in bins.band(b) {
                 raster_rows(w, r0, r1, tris[ti as usize].s, |x, y, q, z| {
                     let i = (y - r0) * w + x;
                     if z < depth[i] {
@@ -975,6 +1040,7 @@ fn raster_gbuf(
         });
     }
     g.tris = tris;
+    g.vs = (wp, wn, wpp, poly);
 }
 
 /// World-space directions of +u and of the image's "up" (-v) across a triangle, for tangent-space normal
@@ -1014,7 +1080,24 @@ pub(crate) fn bump_normal(n: V3, tan: V3, up: V3, texel: V3, scale: f32) -> V3 {
     }
 }
 
-fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3) -> ShadowMap {
+/// Buffers the shadow pass reuses from frame to frame.
+#[derive(Default)]
+struct ShadowScratch {
+    pts: Vec<(f32, f32, f32)>,
+    tris: Vec<[(f32, f32, f32); 3]>,
+    bins: Bins,
+}
+
+/// Buffers the post passes reuse from frame to frame.
+#[derive(Default)]
+struct PostScratch {
+    cocs: Vec<f32>,
+    blur: Vec<V3>,
+    levels: Vec<(Vec<V3>, usize, usize)>,
+    sum: Vec<V3>,
+}
+
+fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3, old: Option<ShadowMap>, sc: &mut ShadowScratch) -> ShadowMap {
     // bounding sphere of shadow casters
     let (mut lo, mut hi) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
     for (i, n) in scene.nodes.iter().enumerate() {
@@ -1040,47 +1123,43 @@ fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3) -> ShadowMap {
     let s = SHADOW_SIZE;
     // vertex stage, then caster triangles binned into row bands rasterised in parallel (a depth minimum does
     // not depend on triangle order)
-    let mut tris: Vec<[(f32, f32, f32); 3]> = Vec::new();
+    let (tris, pts) = (&mut sc.tris, &mut sc.pts);
+    tris.clear();
     for (ni, node) in scene.nodes.iter().enumerate() {
         if !node.visible || !node.cast_shadow {
             continue;
         }
         let geo = &scene.geos[node.geo];
         let m = &fe.world[ni];
-        let pts: Vec<(f32, f32, f32)> = geo
-            .pos
-            .iter()
-            .map(|p| {
-                let wp = m.point(*p);
-                let cl = vp.project(wp);
-                let d = -view.point(wp).z;
-                ((cl[0] * 0.5 + 0.5) * s as f32, (0.5 - cl[1] * 0.5) * s as f32, d)
-            })
-            .collect();
+        pts.clear();
+        pts.extend(geo.pos.iter().map(|p| {
+            let wp = m.point(*p);
+            let cl = vp.project(wp);
+            let d = -view.point(wp).z;
+            ((cl[0] * 0.5 + 0.5) * s as f32, (0.5 - cl[1] * 0.5) * s as f32, d)
+        }));
         tris.extend(geo.tri.iter().map(|t| [pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]));
     }
     const SB: usize = 16;
     let nb = s / SB;
-    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nb];
-    for (k, t) in tris.iter().enumerate() {
+    sc.bins.build(nb, tris.len(), |k| {
+        let t = &tris[k];
         let (y0, y1) = (t[0].1.min(t[1].1).min(t[2].1), t[0].1.max(t[1].1).max(t[2].1));
-        if !(y1 >= 0.0 && y0 < s as f32) {
-            continue;
-        }
-        let (b0, b1) = ((y0.max(0.0) as usize / SB).min(nb - 1), (y1.min(s as f32 - 1.0) as usize / SB).min(nb - 1));
-        for b in &mut bins[b0..=b1] {
-            b.push(k as u32);
-        }
-    }
-    let mut depth = vec![f32::INFINITY; s * s];
+        (y1 >= 0.0 && y0 < s as f32)
+            .then(|| ((y0.max(0.0) as usize / SB).min(nb - 1), (y1.min(s as f32 - 1.0) as usize / SB).min(nb - 1)))
+    });
+    let bins = &sc.bins;
+    // the previous map's buffer is recycled; every band clears its own rows below
+    let mut depth = old.map(|o| o.depth).filter(|d| d.len() == s * s).unwrap_or_else(|| vec![0.0; s * s]);
     {
         let dp = SendPtr(depth.as_mut_ptr());
-        let (tris, bins) = (&tris, &bins);
+        let tris = &*tris;
         crate::pool::global().run(nb, &|b| {
             let r0 = b * SB;
             // SAFETY: each band owns rows r0..r0+SB of `depth`; nothing else touches it until `run` returns.
             let band = unsafe { std::slice::from_raw_parts_mut(dp.get().add(r0 * s), SB * s) };
-            for &k in &bins[b] {
+            band.fill(f32::INFINITY);
+            for &k in bins.band(b) {
                 let [a, bb, cc] = tris[k as usize];
                 raster_rows(s, r0, r0 + SB, [(a.0, a.1, 1.0), (bb.0, bb.1, 1.0), (cc.0, cc.1, 1.0)], |x, y, bc, _| {
                     let d = a.2 * bc[0] + bb.2 * bc[1] + cc.2 * bc[2];
@@ -1729,29 +1808,33 @@ fn taa(lit: &[V3], rows: [&[V3]; 3], hist: &[V3], g: &GBuf, pvp: &Mat4, w: usize
 }
 
 fn downsample(src: &[V3], w: usize, h: usize) -> (Vec<V3>, usize, usize) {
-    downsample_map(src, w, h, |c| c)
+    let mut out = Vec::new();
+    let (w2, h2) = downsample_into(src, w, h, |c| c, &mut out);
+    (out, w2, h2)
 }
 
-/// 2x box downsample of `f(src)`, rows in parallel (`f` lets the bloom threshold ride along for free).
-fn downsample_map(src: &[V3], w: usize, h: usize, f: impl Fn(V3) -> V3 + Sync) -> (Vec<V3>, usize, usize) {
+/// 2x box downsample of `f(src)` into `out`, rows in parallel (`f` lets the bloom threshold ride along).
+fn downsample_into(src: &[V3], w: usize, h: usize, f: impl Fn(V3) -> V3 + Sync, out: &mut Vec<V3>) -> (usize, usize) {
     let (w2, h2) = (w.div_ceil(2).max(1), h.div_ceil(2).max(1));
-    let mut out = vec![V3::ZERO; w2 * h2];
-    par_rows(&mut out, w2, |y, row| {
+    out.clear();
+    out.resize(w2 * h2, V3::ZERO);
+    par_rows(out, w2, |y, row| {
         let (y0, y1) = (y * 2, (y * 2 + 1).min(h - 1));
         for (x, o) in row.iter_mut().enumerate() {
             let (x0, x1) = (x * 2, (x * 2 + 1).min(w - 1));
             *o = (f(src[y0 * w + x0]) + f(src[y0 * w + x1]) + f(src[y1 * w + x0]) + f(src[y1 * w + x1])) * 0.25;
         }
     });
-    (out, w2, h2)
+    (w2, h2)
 }
 
 /// [1 2 1] x [1 2 1] blur, renormalised at the borders. Separable (the valid taps at a border are a product of
 /// the valid x and y taps, so two 1-D passes give exactly the 2-D result), both passes on the pool.
-fn blur3(buf: &mut [V3], w: usize, h: usize) {
-    let mut tmp = vec![V3::ZERO; buf.len()];
+fn blur3(buf: &mut [V3], w: usize, h: usize, tmp: &mut Vec<V3>) {
+    tmp.clear();
+    tmp.resize(buf.len(), V3::ZERO);
     let src: &[V3] = buf;
-    par_rows(&mut tmp, w, |y, row| {
+    par_rows(tmp, w, |y, row| {
         let r = &src[y * w..(y + 1) * w];
         for (x, o) in row.iter_mut().enumerate() {
             let (mut s, mut wt) = (r[x] * 2.0, 2.0);
@@ -1766,7 +1849,7 @@ fn blur3(buf: &mut [V3], w: usize, h: usize) {
             *o = s * (1.0 / wt);
         }
     });
-    let tmp = &tmp;
+    let tmp = &*tmp;
     par_rows(buf, w, |y, row| {
         let c = &tmp[y * w..(y + 1) * w];
         let up = (y > 0).then(|| &tmp[(y - 1) * w..y * w]);
@@ -1785,31 +1868,40 @@ fn blur3(buf: &mut [V3], w: usize, h: usize) {
     });
 }
 
-fn bloom(hdr: &mut [V3], w: usize, h: usize, strength: f32, threshold: f32) {
+fn bloom(hdr: &mut [V3], w: usize, h: usize, strength: f32, threshold: f32, sc: &mut PostScratch) {
     // the bright pass rides along with the first downsample: no full-resolution scratch image
     let bright = |c: V3| {
         let l = c.max_c();
         c * ((l - threshold) / (l + 1e-4)).max(0.0)
     };
-    let mut levels: Vec<(Vec<V3>, usize, usize)> = Vec::with_capacity(4);
-    let (mut d, mut dw, mut dh) = downsample_map(hdr, w, h, bright);
+    // up to 4 levels, their buffers kept in `sc.levels` across frames
+    let mut n = 0;
     loop {
-        blur3(&mut d, dw, dh);
-        let small = dw <= 2 || dh <= 2;
-        levels.push((d, dw, dh));
-        if small || levels.len() == 4 {
+        if sc.levels.len() <= n {
+            sc.levels.push((Vec::new(), 0, 0));
+        }
+        let (done, rest) = sc.levels.split_at_mut(n);
+        let lv = &mut rest[0];
+        let (dw, dh) = match done.last() {
+            None => downsample_into(hdr, w, h, bright, &mut lv.0),
+            Some((prev, pw, ph)) => downsample_into(prev, *pw, *ph, |c| c, &mut lv.0),
+        };
+        (lv.1, lv.2) = (dw, dh);
+        blur3(&mut lv.0, dw, dh, &mut sc.blur);
+        n += 1;
+        if dw <= 2 || dh <= 2 || n == 4 {
             break;
         }
-        let (prev, pw, ph) = levels.last().unwrap();
-        (d, dw, dh) = downsample(prev, *pw, *ph);
     }
+    let levels = &sc.levels[..n];
     // sum the levels at the first level's (half) resolution, then one bilinear fetch per full-res pixel:
     // 2.3x fewer fetches than sampling every level per pixel, and the extra smoothing suits a glow
-    let k = strength / levels.len() as f32 * 2.0;
+    let k = strength / n as f32 * 2.0;
     let (l0, w0, h0) = (&levels[0].0, levels[0].1, levels[0].2);
-    let mut sum = vec![V3::ZERO; w0 * h0];
+    sc.sum.clear();
+    sc.sum.resize(w0 * h0, V3::ZERO);
     let rest = &levels[1..];
-    par_rows(&mut sum, w0, |y, row| {
+    par_rows(&mut sc.sum, w0, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let mut s = l0[y * w0 + x];
             for (buf, lw, lh) in rest {
@@ -1820,7 +1912,7 @@ fn bloom(hdr: &mut [V3], w: usize, h: usize, strength: f32, threshold: f32) {
             *o = s * k;
         }
     });
-    let sum = &sum;
+    let sum = &sc.sum;
     par_rows(hdr, w, |y, row| {
         let fy = (y as f32 + 0.5) * h0 as f32 / h as f32;
         for (x, o) in row.iter_mut().enumerate() {
@@ -2172,18 +2264,29 @@ fn caster_key(scene: &Scene, fe: &FrameEval) -> u32 {
 /// subject does not smear over a blurred background. (Blurred foreground does not spill onto sharp
 /// pixels behind it; fine at terminal resolution.)
 #[allow(clippy::too_many_arguments)]
-fn dof(src: &[V3], dst: &mut [V3], depth: &[f32], w: usize, h: usize, focus: f32, radius: f32, pa: f32) {
+fn dof(
+    src: &[V3],
+    dst: &mut [V3],
+    depth: &[f32],
+    w: usize,
+    h: usize,
+    focus: f32,
+    radius: f32,
+    pa: f32,
+    cocs: &mut Vec<f32>,
+) {
     const TAPS: usize = 20;
     let max_r = radius.min(10.0);
     let coc = |z: f32| if z.is_finite() { (radius * (1.0 - focus / z).abs()).min(max_r) } else { max_r };
     // per-pixel circle of confusion once (one division per pixel, not one per tap)
-    let mut cocs = vec![0.0f32; w * h];
-    par_rows(&mut cocs, w, |y, row| {
+    cocs.clear();
+    cocs.resize(w * h, 0.0);
+    par_rows(cocs, w, |y, row| {
         for (o, &z) in row.iter_mut().zip(&depth[y * w..]) {
             *o = coc(z);
         }
     });
-    let cocs = &cocs;
+    let cocs = &*cocs;
     // golden-angle disk: unit offsets (x, y-with-pixel-aspect) and radii, computed once per frame
     let taps: [(f32, f32, f32); TAPS] = std::array::from_fn(|k| {
         let r = ((k as f32 + 0.5) / TAPS as f32).sqrt();
@@ -2378,8 +2481,9 @@ fn lens(hdr: &mut [V3], w: usize, h: usize, streaks: f32, flare: f32, threshold:
             let (d, dw, dh) = downsample(&q, qw, qh);
             (q, qw, qh) = (d, dw, dh);
         }
-        blur3(&mut q, qw, qh);
-        blur3(&mut q, qw, qh);
+        let mut tmp = Vec::new();
+        blur3(&mut q, qw, qh, &mut tmp);
+        blur3(&mut q, qw, qh, &mut tmp);
         let q = &q;
         par_rows(hdr, w, |y, row| {
             for (x, o) in row.iter_mut().enumerate() {

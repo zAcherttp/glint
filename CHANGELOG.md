@@ -44,6 +44,10 @@
   single-threaded); TAA converts the frame to YCoCg once instead of nine times per pixel (3.0 -> 1.8 ms).
 - Presenter writes SGR numbers from a digit table instead of `write!` (encode 0.91 -> 0.52 ms for koi);
   contact shadows and SSR step clip-space coordinates instead of re-projecting every sample.
+- Zero heap allocations per steady-state frame (was 50-165 and up to 2 MB): reused scratch everywhere,
+  `Scene::eval_into`, flat counting-sort binning, cached thread count (an env lookup per pass allocated).
+  Asserted by `tests/alloc_count.rs` for every preset. End to end at 240x70 since this pass began:
+  orbs 9.1 -> 4.8 ms, planet 6.1 -> 3.8, koi 7.1 -> 4.6, neon 7.1 -> 4.6, clockwork 8.4 -> 5.5.
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.

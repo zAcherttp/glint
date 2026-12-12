@@ -10,7 +10,7 @@ code blocks are pseudo-code.
 |---|---|
 | Binary size | < 1 MB stripped, zero runtime deps |
 | Frame time | 200x60 cells, half-block (200x120 px): <= 15 ms on one core, 30 fps |
-| Memory | < 8 MB resident at 200x60 |
+| Memory | < 8 MB resident at 200x60; zero heap allocations per steady-state frame (`tests/alloc_count.rs`) |
 | Output | one `write()` per frame, only changed cells |
 | No GPU | everything on CPU; terminal resolution is tiny, SIMD covers the rest |
 
@@ -163,6 +163,13 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
 - Exposure, tonemap (AgX default, ACES optional), grade (contrast, saturation, split-tone tints for shadows /
   mids / highlights, lift / gain).
 - Vignette, film grain (static per frame or off; grain changes every cell, which costs bandwidth).
+
+### 3.9a Memory discipline
+Every per-frame buffer lives in the renderer and is reused: G-buffer and visibility buffer, triangle and
+shadow-caster lists, band bins (one flat counting-sort array), last-frame transforms, the evaluated scene
+(`Scene::eval_into`), bloom levels, DoF CoC, TAA scratch, presenter output. Particle storage is reserved
+for rate x lifetime up front. Once warm, a frame (render, glyphs, encode) performs no heap allocation;
+`tests/alloc_count.rs` wraps the allocator and asserts zero over 20 frames of every built-in preset.
 
 ### 3.10 Dynamic resolution
 Every 20 frames, compare the mean render time with the fps budget. Over 75%: first halve the AO/GI rays

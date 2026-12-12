@@ -888,6 +888,7 @@ pub struct LightF {
     pub cos_cone: f32,
 }
 
+#[derive(Default)]
 pub struct FrameEval {
     pub world: Vec<Mat4>,
     pub strength: Vec<f32>,
@@ -900,8 +901,10 @@ pub struct FrameEval {
 }
 
 impl Scene {
-    pub fn eval(&self, t: f32) -> FrameEval {
-        let mut world = Vec::with_capacity(self.nodes.len());
+    /// Node world transforms at `t` into `world` (cleared first): the cheap part of [`Scene::eval`], for
+    /// last frame's transforms (motion vectors) without lights, materials or SDFs.
+    pub fn world_into(&self, t: f32, world: &mut Vec<Mat4>) {
+        world.clear();
         for n in &self.nodes {
             let local = Mat4::trs(n.pos.at(t, V3::ZERO), n.rot.at(t, V3::ZERO), n.scale.at(t, V3::ZERO));
             let m = match n.parent {
@@ -910,11 +913,26 @@ impl Scene {
             };
             world.push(m.mul(&local));
         }
-        let strength: Vec<f32> = self.materials.iter().map(|m| m.strength.scalar(t)).collect();
+    }
+
+    pub fn eval(&self, t: f32) -> FrameEval {
+        let mut fe = FrameEval::default();
+        self.eval_into(t, &mut fe);
+        fe
+    }
+
+    /// [`Scene::eval`] into `out`, reusing its buffers (the frame loop calls this: no heap traffic).
+    pub fn eval_into(&self, t: f32, out: &mut FrameEval) {
+        let mut world = std::mem::take(&mut out.world);
+        self.world_into(t, &mut world);
+        let mut strength = std::mem::take(&mut out.strength);
+        strength.clear();
+        strength.extend(self.materials.iter().map(|m| m.strength.scalar(t)));
         let target = self.camera.target.at(t, V3::ZERO);
         let eye = self.camera.eye.at(t, target);
 
-        let mut lights = Vec::new();
+        let mut lights = std::mem::take(&mut out.lights);
+        lights.clear();
         for l in &self.lights {
             let pos = l.pos.at(t, V3::ZERO);
             let intensity = l.intensity.scalar(t);
@@ -970,7 +988,14 @@ impl Scene {
                 cos_cone: -1.0,
             });
         }
-        let sdfs: Vec<SdfF> = self.sdfs.iter().map(|s| s.eval(t)).collect();
+        let mut sdfs = std::mem::take(&mut out.sdfs);
+        sdfs.truncate(self.sdfs.len());
+        for (k, s) in self.sdfs.iter().enumerate() {
+            match sdfs.get_mut(k) {
+                Some(f) => s.eval_into(t, f),
+                None => sdfs.push(s.eval(t)),
+            }
+        }
         // emissive SDF fields light their surroundings too: one soft proxy per ball
         for f in &sdfs {
             let m = &self.materials[f.material];
@@ -994,7 +1019,7 @@ impl Scene {
                 });
             }
         }
-        FrameEval { world, strength, lights, eye, target, sdfs, t }
+        *out = FrameEval { world, strength, lights, eye, target, sdfs, t };
     }
 }
 
@@ -1130,10 +1155,18 @@ pub struct SdfF {
 
 impl Sdf {
     pub fn eval(&self, t: f32) -> SdfF {
+        let mut f = SdfF { balls: Vec::new(), smooth: 0.0, material: 0, origin: V3::ZERO, lo: V3::ZERO, hi: V3::ZERO };
+        self.eval_into(t, &mut f);
+        f
+    }
+
+    /// [`Sdf::eval`] into `out`, reusing its ball list.
+    pub fn eval_into(&self, t: f32, out: &mut SdfF) {
         use crate::math::{hash2, u01};
         let o = self.pos.at(t, V3::ZERO);
         let b = self.bounds;
-        let mut balls = Vec::with_capacity(self.count + 2);
+        let mut balls = std::mem::take(&mut out.balls);
+        balls.clear();
         for i in 0..self.count as u32 {
             let r = |k: u32| u01(hash2(self.seed.wrapping_add(i), k));
             let ph = r(1) * 2.0 * PI;
@@ -1157,7 +1190,7 @@ impl Sdf {
             lo = lo.min(*c - e);
             hi = hi.max(*c + e);
         }
-        SdfF { balls, smooth: self.smooth, material: self.material, origin: o, lo, hi }
+        *out = SdfF { balls, smooth: self.smooth, material: self.material, origin: o, lo, hi };
     }
 }
 
