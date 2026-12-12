@@ -21,7 +21,7 @@ glint - terminal screensavers (glintfx engine)
 USAGE:
   glint [run] [PRESET...]          run presets; any key exits; preset files hot-reload on save
   glint list                       list presets
-  glint new NAME                   scaffold ./presets/NAME/NAME.glint
+  glint new NAME [FROM]            scaffold ./presets/NAME/NAME.glint from a built-in (katana)
   glint snap PRESET OUT [--t T]    one frame: OUT.png (+ OUT-raw.png) or OUT.ans
   glint record PRESET OUT.gif      animated GIF of the terminal output [--seconds 6 --fps 15 --cell 6]
   glint record PRESET OUT.cast     asciinema recording of the escape stream
@@ -217,14 +217,18 @@ fn list() {
     }
 }
 
-fn new_preset(name: &str) -> Result<(), String> {
+fn new_preset(name: &str, from: Option<&str>) -> Result<(), String> {
     let dir = Path::new("presets").join(name);
     let file = dir.join(format!("{name}.glint"));
     if file.exists() {
         return Err(format!("{} already exists", file.display()));
     }
+    let base = from.unwrap_or("katana");
+    let (_, tpl) = BUILTIN.iter().find(|(n, _)| *n == base).ok_or_else(|| {
+        format!("no built-in preset `{base}` (have: {})", BUILTIN.iter().map(|b| b.0).collect::<Vec<_>>().join(", "))
+    })?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let src = BUILTIN[0].1.replacen("name        = \"katana\"", &format!("name        = \"{name}\""), 1);
+    let src = tpl.replacen(&format!("name        = \"{base}\""), &format!("name        = \"{name}\""), 1);
     std::fs::write(&file, src).map_err(|e| e.to_string())?;
     println!(
         "created {}\nrun it with `glint {}` and edit the file: changes appear live",
@@ -248,7 +252,11 @@ fn main() {
             list();
             Ok(())
         }
-        Some("new") => a.pos.get(1).ok_or_else(|| "usage: glint new NAME".to_string()).and_then(|n| new_preset(n)),
+        Some("new") => a
+            .pos
+            .get(1)
+            .ok_or_else(|| "usage: glint new NAME [FROM]".to_string())
+            .and_then(|n| new_preset(n, a.pos.get(2).map(String::as_str))),
         Some("snap") => match (a.pos.get(1), a.pos.get(2)) {
             (Some(p), Some(o)) => open(p, &a.ov).and_then(|s| {
                 let (c, r) = a.run.size.unwrap_or((120, 40));

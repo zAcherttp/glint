@@ -48,7 +48,7 @@ TRAPALRM() { glint katana neon --cycle 120 }
 
 ## Make your own
 
-**No code:** `glint new mine`, then run `glint presets/mine` and edit `presets/mine/mine.glint`. The running
+**No code:** `glint new mine` (or `glint new mine neon` to start from another preset), then run `glint presets/mine` and edit `presets/mine/mine.glint`. The running
 screensaver reloads on every save. Format: [docs/PRESET_FORMAT.md](docs/PRESET_FORMAT.md). Scenes are built from
 geometry builders (box, sphere, lathe, sweep, gear, ...) or models (`"ship.obj"`, `"ship.glb"`).
 
