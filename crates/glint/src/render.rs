@@ -350,6 +350,8 @@ pub struct Renderer {
     frame: u32,
     particles: Vec<Particle>,
     emit_acc: Vec<f32>,
+    /// one solver per `[fire]` section
+    fires: Vec<crate::fire::FireSim>,
     rng: Rng,
     pub times: Times,
     /// cheaper sampling (half the AO/GI rays; TAA hides the extra noise). The live loop's frame-budget
@@ -391,6 +393,7 @@ impl Renderer {
             frame: 0,
             particles: Vec::new(),
             emit_acc: Vec::new(),
+            fires: Vec::new(),
             rng: Rng(12345),
             times: Times::default(),
             lite: false,
@@ -435,6 +438,7 @@ impl Renderer {
         self.hist_valid = false;
         self.particles.clear();
         self.emit_acc.clear();
+        self.fires.clear();
     }
 
     pub fn camera(&self, scene: &Scene, fe: &FrameEval) -> (Mat4, Mat4) {
@@ -448,6 +452,7 @@ impl Renderer {
         let cfg = &scene.render;
         let mut fe = std::mem::take(&mut self.fe);
         scene.eval_into(t, &mut fe);
+        self.step_fires(scene, &mut fe, t, dt);
         let (_, vp) = self.camera(scene, &fe);
         let (w, h) = (self.w, self.h);
         let jitter = if cfg.taa {
@@ -778,6 +783,9 @@ impl Renderer {
         // 6. particles, bloom, tonemap
         let t0 = Instant::now();
         self.hdr.copy_from_slice(&self.hist);
+        if !self.fires.is_empty() {
+            self.draw_fires(scene, &fe);
+        }
         self.step_particles(scene, &fe, t, dt);
         self.draw_particles(scene, &vp);
         if cfg.motion_blur > 0.0 && self.hist_valid {
@@ -807,6 +815,121 @@ impl Renderer {
         self.shadow_maps = shadows;
         self.fe = fe;
         self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// Advance each fire's solver, then hand its light to the lighting:
+    /// - three soft point lights at the left, middle and right thirds of the flames, short-ranged (they have
+    ///   no shadow map, so they must not reach past the firebox walls), lighting the firebox and hearth;
+    /// - one spot just in front of the open side (+z of the box), aimed into the room with a cone narrower
+    ///   than a half space, carrying the whole fire's light: everything behind the opening's plane (the wall
+    ///   around the fireplace, the back of the surround) lies outside its cone, so nothing leaks through the
+    ///   walls without a shadow map, and the room gets the fan of light a real opening throws.
+    fn step_fires(&mut self, scene: &Scene, fe: &mut FrameEval, t: f32, dt: f32) {
+        use crate::fire::FireSim;
+        self.fires.truncate(scene.fires.len());
+        for (k, fc) in scene.fires.iter().enumerate() {
+            match self.fires.get(k) {
+                Some(f) if f.fits(fc) => {}
+                Some(_) => self.fires[k] = FireSim::new(fc, t),
+                None => self.fires.push(FireSim::new(fc, t)),
+            }
+            let origin = fc.pos.at(t, V3::ZERO);
+            let sim = &mut self.fires[k];
+            sim.advance(fc, dt, origin);
+            if fc.light <= 0.0 {
+                continue;
+            }
+            let reach = fc.size.x.max(fc.size.y) * 0.85;
+            let mut total = V3::ZERO;
+            for l in sim.lights {
+                total += l.radiance;
+                if l.radiance.max_c() <= 0.0 {
+                    continue;
+                }
+                fe.lights.push(LightF {
+                    kind: LightKind::Point,
+                    pos: l.pos,
+                    dir: V3::ZERO,
+                    radiance: l.radiance * FIRE_LIGHT,
+                    range: reach,
+                    soft: 0.12,
+                    right: V3::ZERO,
+                    up: V3::ZERO,
+                    half: (0.0, 0.0),
+                    shadow: false,
+                    cos_cone: -1.0,
+                });
+            }
+            if total.max_c() > 0.0 {
+                fe.lights.push(LightF {
+                    kind: LightKind::Spot,
+                    pos: origin + v3(0.0, fc.size.y * 0.3, fc.size.z * 0.5 + 0.05),
+                    dir: v3(0.0, -0.25, 1.0).norm(),
+                    radiance: total * FIRE_ROOM_LIGHT,
+                    range: 14.0,
+                    soft: 0.6,
+                    right: V3::ZERO,
+                    up: V3::ZERO,
+                    half: (0.0, 0.0),
+                    shadow: false,
+                    cos_cone: 0.17,
+                });
+            }
+        }
+    }
+
+    /// Composite the fires over the anti-aliased frame (after TAA: flames change too fast for history, and
+    /// the volume is smooth enough to need none). Each pixel marches its ray through the box of the cells
+    /// that hold anything, up to the surface it sees, adding emission and dimming by soot. Hot air bends the
+    /// light behind it: the background is fetched from a shimmering offset scaled by the heat along the ray.
+    fn draw_fires(&mut self, scene: &Scene, fe: &FrameEval) {
+        let (w, h) = (self.w, self.h);
+        let basis = cam_basis(scene, fe, w as f32 / (h as f32 * self.pixel_aspect));
+        let eye = fe.eye;
+        for (fc, sim) in scene.fires.iter().zip(&self.fires) {
+            let origin = fc.pos.at(fe.t, V3::ZERO);
+            let Some((blo, bhi)) = sim.active_box(fc, origin) else { continue };
+            let base = origin - v3(fc.size.x * 0.5, 0.0, fc.size.z * 0.5);
+            let inv_cell = 1.0 / sim.cell;
+            let step = sim.cell * 0.6;
+            let (haze, time) = (fc.haze * w as f32 / 80.0, sim.time);
+            let (g, hist) = (&self.g, &self.hist);
+            par_rows(&mut self.hdr, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    let nx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+                    let ny = 1.0 - ((y as f32 + 0.5) / h as f32) * 2.0;
+                    let rd = (basis.fwd + basis.rx * nx + basis.uy * ny).norm();
+                    let Some((t0, t1)) = ray_box(eye, rd, blo, bhi) else { continue };
+                    let i = y * w + x;
+                    let t1 = if g.mat[i] == BG { t1 } else { t1.min((g.pos[i] - eye).len()) };
+                    if t1 <= t0 {
+                        continue;
+                    }
+                    let (mut col, mut trans, mut heat) = (V3::ZERO, 1.0f32, 0.0f32);
+                    let mut tt = t0 + step * crate::fire::ign(x, y);
+                    while tt < t1 {
+                        let gp = (eye + rd * tt - base) * inv_cell - V3::splat(0.5);
+                        let l = sim.look_at(gp);
+                        col += v3(l[0], l[1], l[2]) * (trans * step);
+                        trans *= (-l[3] * step).exp();
+                        heat += l[4] * step;
+                        if trans < 0.01 {
+                            break;
+                        }
+                        tt += step;
+                    }
+                    let behind = if haze > 0.0 && heat > 1e-3 {
+                        let (fx, fy) = (x as f32, y as f32);
+                        let wob = (fy * 0.8 - time * 11.0 + fx * 0.21).sin() + 0.5 * (fy * 1.7 + time * 7.0).sin();
+                        let k = haze * heat * wob;
+                        sample_bilinear(hist, w, h, fx + 0.5 + k, fy + 0.5 + 0.3 * k)
+                    } else {
+                        *o
+                    };
+                    *o = behind * trans + col;
+                }
+            });
+        }
     }
 
     fn step_particles(&mut self, scene: &Scene, fe: &FrameEval, t: f32, dt: f32) {
@@ -1510,6 +1633,15 @@ fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32, caus: &[f32]) -> Surf {
             let k = fade * (0.25 + 1.5 * rays * rays) * (0.3 + 1.4 * folds);
             s.emit_map *= k;
         }
+        Pattern::Embers { scale, speed, color } => {
+            let q = op / *scale;
+            // ridges of value noise make a web of thin cracks; a slower field breathes their glow
+            let n = noise3(q + v3(0.0, t * speed * 0.2, 0.0));
+            let crack = smoothstep(0.9, 0.985, 1.0 - (2.0 * n - 1.0).abs());
+            let pulse = 0.35 + 0.65 * noise3(q * 0.37 + v3(t * speed, 0.0, t * speed * 0.7));
+            s.emit += *color * (crack * pulse);
+            s.base *= 1.0 - 0.6 * crack;
+        }
         Pattern::Caustics { scale, speed, color } => {
             let (u, v) = (op.x / scale, op.z / scale);
             let k =
@@ -1530,7 +1662,8 @@ fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32, caus: &[f32]) -> Surf {
         }
         Pattern::Bricks { w, h, mortar } => {
             let row = (op.y / h).floor();
-            let u = op.x / w + 0.5 * (row as i64 & 1) as f32;
+            // along x + z, so the courses wrap around a corner: a face looking along x still gets head joints
+            let u = (op.x + op.z) / w + 0.5 * (row as i64 & 1) as f32;
             let col = u.floor();
             let (fu, fv) = ((u - col) * w, (op.y / h - row) * h);
             let edge = fu.min(w - fu).min(fv).min(h - fv);
@@ -2290,6 +2423,22 @@ fn sky_color(scene: &Scene, fe: &FrameEval, rd: V3) -> V3 {
 }
 
 /// Hash of every shadow caster's transform (shadow maps are reused while it is unchanged).
+/// Scale from a fire's summed emission (radiance per metre x cell volume) to the radiance of its point lights.
+const FIRE_LIGHT: f32 = 22.0;
+/// The same for the room light at the fire's opening.
+const FIRE_ROOM_LIGHT: f32 = 160.0;
+
+/// Ray vs axis-aligned box: entry and exit distances (entry clamped to 0).
+fn ray_box(ro: V3, rd: V3, lo: V3, hi: V3) -> Option<(f32, f32)> {
+    let inv = v3(1.0 / rd.x, 1.0 / rd.y, 1.0 / rd.z);
+    let a = (lo - ro) * inv;
+    let b = (hi - ro) * inv;
+    let (n, f) = (a.min(b), a.max(b));
+    let t0 = n.x.max(n.y).max(n.z).max(0.0);
+    let t1 = f.x.min(f.y).min(f.z);
+    (t1 > t0).then_some((t0, t1))
+}
+
 fn caster_key(scene: &Scene, fe: &FrameEval) -> u32 {
     let mut h = 0x9e37_79b9u32;
     for (i, n) in scene.nodes.iter().enumerate() {

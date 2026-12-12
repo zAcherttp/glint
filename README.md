@@ -10,13 +10,15 @@ and filmic tonemapping, all on the CPU, drawn with half-blocks, quadrant blocks,
   <img src="docs/media/koi.gif" width="49%" alt="koi preset"> <img src="docs/media/lava.gif" width="49%" alt="lava preset">
   <img src="docs/media/monolith.gif" width="49%" alt="monolith preset"> <img src="docs/media/planet.gif" width="49%" alt="planet preset">
   <img src="docs/media/clockwork.gif" width="49%" alt="clockwork preset"> <img src="docs/media/aurora.gif" width="49%" alt="aurora preset">
+  <img src="docs/media/fireplace.gif" width="49%" alt="fireplace preset"> <img src="docs/media/orbs.gif" width="49%" alt="orbs preset">
 </p>
 
 Recorded with `glint record`, which draws the exact cells a terminal would show.
 
 Built-in presets: `katana` (blade, glowing collar, embers), `neon` (sign over a wet street in the rain),
 `koi` (fish circling over caustics in a sunlit pond), `lava` (metaballs in a glass lamp), `monolith` (beams
-through fog among standing stones), `clockwork` (meshing spoked gears), `planet` (ringed gas giant, ring shadows, a passing moon), `aurora` (rippling curtains mirrored in a frozen lake), `orbs`
+through fog among standing stones), `clockwork` (meshing spoked gears), `planet` (ringed gas giant, ring shadows, a passing moon), `aurora` (rippling curtains mirrored in a frozen lake), `fireplace` (a log fire simulated as a fluid,
+lighting a room), `orbs`
 (glossy spheres, GI colour bleed).
 
 ```
@@ -113,6 +115,7 @@ The same presets with `--mode ascii`:
   <img src="docs/media/koi-ascii.gif" width="49%" alt="koi in ASCII mode"> <img src="docs/media/lava-ascii.gif" width="49%" alt="lava in ASCII mode">
   <img src="docs/media/monolith-ascii.gif" width="49%" alt="monolith in ASCII mode"> <img src="docs/media/planet-ascii.gif" width="49%" alt="planet in ASCII mode">
   <img src="docs/media/clockwork-ascii.gif" width="49%" alt="clockwork in ASCII mode"> <img src="docs/media/aurora-ascii.gif" width="49%" alt="aurora in ASCII mode">
+  <img src="docs/media/fireplace-ascii.gif" width="49%" alt="fireplace in ASCII mode"> <img src="docs/media/orbs-ascii.gif" width="49%" alt="orbs in ASCII mode">
 </p>
 
 ## In the browser

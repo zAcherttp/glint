@@ -231,6 +231,12 @@ pub enum Pattern {
         speed: f32,
         height: f32,
     },
+    /// glowing cracks in charred wood: ridged noise above a threshold emits `color`, breathing over time
+    Embers {
+        scale: f32,
+        speed: f32,
+        color: V3,
+    },
     WaveLine {
         axis: usize,
         freq: f32,
@@ -495,6 +501,8 @@ pub struct Scene {
     pub lights: Vec<Light>,
     pub particles: Vec<ParticleCfg>,
     pub sdfs: Vec<Sdf>,
+    /// simulated fires (`[fire NAME]`), see [`crate::fire`]
+    pub fires: Vec<crate::fire::FireCfg>,
     pub warnings: Vec<String>,
 }
 
@@ -524,6 +532,7 @@ fn parse_pattern(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Pattern {
             color2: c(2, V3::splat(0.2)),
             turb: n(3, 0.3),
         },
+        "embers" => Pattern::Embers { scale: n(0, 0.06).max(1e-3), speed: n(1, 0.5), color: c(2, v3(1.0, 0.3, 0.05)) },
         "caustics" => Pattern::Caustics { scale: n(0, 0.5), speed: n(1, 0.5), color: c(2, V3::splat(0.6)) },
         "spots" => Pattern::Spots { scale: n(0, 0.1), cover: n(1, 0.4), color2: c(2, V3::ONE) },
         "puddles" => Pattern::Puddles { scale: n(0, 0.6), cover: n(1, 0.4) },
@@ -680,6 +689,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
     let mut lights = Vec::new();
     let mut particles = Vec::new();
     let mut sdfs = Vec::new();
+    let mut fires = Vec::new();
 
     for s in &doc.sections {
         // seed from the section identity, not its position: adding a section must not change how the
@@ -848,6 +858,44 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     seed,
                 });
             }
+            "fire" => {
+                let sources: Vec<(V3, V3, f32)> = match s.get("sources") {
+                    Some(Val::List(l)) => l
+                        .iter()
+                        .filter(|e| e.len() >= 7)
+                        .map(|e| (v3(e[0], e[1], e[2]), v3(e[3], e[4], e[5]), e[6].max(0.005)))
+                        .collect(),
+                    Some(_) => {
+                        warn.push(format!("[fire {}] sources = [x0 y0 z0 x1 y1 z1 radius, ...]", s.name));
+                        Vec::new()
+                    }
+                    None => vec![(v3(-0.3, 0.06, 0.0), v3(0.3, 0.06, 0.0), 0.08)],
+                };
+                fires.push(crate::fire::FireCfg {
+                    name: s.name.clone(),
+                    pos: track(s, "position", V3::ZERO, seed, &mut warn),
+                    size: s.v("size", v3(1.0, 1.0, 0.5)),
+                    res: s.f("resolution", 56.0).max(8.0) as usize,
+                    sources,
+                    fuel: s.f("fuel", 3.0).max(0.0),
+                    burn: s.f("burn", 6.0).max(0.0),
+                    heat: s.f("heat", 1.6),
+                    expansion: s.f("expansion", 0.6),
+                    buoyancy: s.f("buoyancy", 4.0),
+                    vorticity: s.f("vorticity", 4.0).max(0.0),
+                    cooling: s.f("cooling", 1.5).max(0.0),
+                    smoke: s.f("smoke", 0.3).max(0.0),
+                    smoke_fade: s.f("smoke_fade", 0.6).max(0.0),
+                    soot: s.f("soot", 6.0).max(0.0),
+                    turbulence: s.f("turbulence", 2.0),
+                    wind: s.v("wind", V3::ZERO),
+                    intensity: s.f("intensity", 3.0).max(0.0),
+                    blue: s.f("blue", 1.0).max(0.0),
+                    light: s.f("light", 1.0).max(0.0),
+                    haze: s.f("haze", 1.0).max(0.0),
+                    seed,
+                });
+            }
             "preset" | "render" | "environment" | "camera" => {}
             other => warn.push(format!("line {}: unknown section [{other}]", s.line)),
         }
@@ -865,6 +913,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         lights,
         particles,
         sdfs,
+        fires,
         warnings: warn,
     }
 }

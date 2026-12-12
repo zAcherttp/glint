@@ -32,7 +32,7 @@ static A: Counting = Counting;
 #[test]
 fn frames_do_not_allocate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for name in ["katana", "orbs", "planet", "koi", "lava", "neon", "monolith", "clockwork", "aurora"] {
+    for name in ["katana", "orbs", "planet", "koi", "lava", "neon", "monolith", "clockwork", "aurora", "fireplace"] {
         let mut scene = glintfx::load_preset_file(&root.join(format!("presets/{name}/{name}.glint"))).unwrap();
         scene.render.scale = Some(1.0);
         let (px, py, pa) = glintfx::glyph::cell_pixels(scene.render.mode);

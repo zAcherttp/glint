@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-const PRESETS: &[&str] = &["katana", "orbs", "lava", "monolith", "clockwork", "neon", "koi", "planet", "aurora"];
+const PRESETS: &[&str] =
+    &["katana", "orbs", "lava", "monolith", "clockwork", "neon", "koi", "planet", "aurora", "fireplace"];
 const COLS: usize = 80;
 const ROWS: usize = 24;
 const T: f32 = 2.0;

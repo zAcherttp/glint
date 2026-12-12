@@ -1,6 +1,10 @@
 # Changelog
 
 ## 0.1.0 (unreleased)
+- `fireplace` preset and `[fire]` sections: a 3-D combustion solver (fuel, heat, soot, velocity; MacCormack
+  advection, gas expansion, T⁴ cooling, vorticity confinement, warm-started pressure projection) drawn as a
+  blackbody emission volume with heat shimmer, lighting the room without leaking through walls. `embers` pattern.
+- `bricks` joints run along x + z, so courses wrap around corners instead of striping side faces.
 - Engine (`glintfx`): CPU raster G-buffer, GGX, softbox/point/spot/directional lights, emissive proxies,
   shadow maps, SSAO, SSGI, TAA, particles, bloom, AgX/ACES, half-block/braille/halftone/ASCII output.
 - `.glint` preset format with animation tracks, procedural patterns and geometry builders; hot reload.

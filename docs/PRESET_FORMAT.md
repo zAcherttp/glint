@@ -88,6 +88,19 @@ Ray-marched implicit surfaces, merged into the G-buffer so they get the same lig
 of the box the balls wander in), `smooth` (blend distance), `pools` (on|off: blobs rest at the bottom and top),
 `seed`. Emissive materials light the scene through one proxy light per ball.
 
+### `[fire <name>]`
+A simulated fire: fuel, temperature, soot and velocity on a 3-D grid (see ENGINE.md 3.8d), drawn as glowing gas
+and lighting the scene. The box's open side faces +z (a fireplace opening toward the camera); its floor, back and
+sides are solid, its top and front let gas out.
+`position` (centre of the box floor, + animation keys), `size` (full extents, m), `resolution` (cells along the
+height, default 56; the other axes follow), `sources` = `[x0 y0 z0 x1 y1 z1 radius, ...]` (fuel lines relative to
+`position`, e.g. along log tops), `fuel` (supply per second), `burn` (fraction of hot fuel burnt per second),
+`heat` (temperature per unit fuel; 1 is about 2000 K), `expansion` (how hard burning gas pushes outward),
+`buoyancy` (m/s² per unit temperature), `vorticity` (curl confinement: small swirls), `cooling` (radiative T⁴
+and mixing losses: higher = shorter flames), `smoke`, `smoke_fade`, `soot` (soot made, how fast it thins, how dark
+it is), `turbulence` (swirl in hot gas), `wind` (m/s²), `intensity` (brightness of the gas), `blue` (blue base
+where fuel burns), `light` (strength of the light it throws, 0 = none), `haze` (heat shimmer).
+
 ### `[particles <name>]`
 `emitter` (point|box|mesh name), `rate`, `life`, `velocity`, `spread`, `gravity`, `drag`, `size`,
 `color_start`, `color_end`, `stretch` (seconds of motion drawn as a streak, e.g. rain; 0 = dots).
@@ -111,7 +124,8 @@ Cheap per-pixel functions on object-space position, so presets get detail withou
 `checker(scale)`, `stripes(scale, axis)`, `noise(scale, amount)`, `diamonds(scale, color2)`,
 `bands(axis, scale, color2, turbulence)` (colour bands along x/y/z or `r` = radius in XZ, wobbled by noise:
 gas giants, planetary rings, wood),
-`bricks(w, h, mortar_color)` (running bond on the object XY plane, per-brick tint),
+`bricks(w, h, mortar_color)` (running bond: courses along y, joints along x + z so they wrap around corners, per-brick tint),
+`embers(scale, speed, color)` (glowing cracks in charred wood: ridged noise emits `color`, breathing),
 `caustics(scale, speed, color)` (animated water caustics on the object XZ plane, added as light and dimmed
 in the shadow of the first shadowed directional light), `spots(scale, cover, color2)` (noise blotches),
 `puddles(scale, cover)` (wet patches: smooth and darker where noise exceeds 1-cover; pair with `ssr`),

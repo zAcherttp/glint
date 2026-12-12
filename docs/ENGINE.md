@@ -150,6 +150,28 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
 - Volumetric light: height fog marched from the eye, shadow maps tested per step, Henyey-Greenstein phase. Done at
   half resolution (one pixel of each 2x2 block, rotating per frame) and upsampled with depth-aware bilinear weights.
 
+### 3.8d Fire
+`[fire]` runs a small Eulerian combustion solver (`fire.rs`) on a collocated grid in cell units, fixed steps of
+1/30 s (at most 3 per frame, so a stall cannot snowball), each pass parallel over z-slabs:
+1. advection: velocity semi-Lagrangian; temperature, soot and fuel MacCormack (forward trace, backward trace of
+   the result, half the round-trip error added back, clamped to the 8 source cells so it cannot overshoot);
+2. combustion: fuel fed along the `sources` with a supply that flickers in space and time (separate tongues);
+   above ignition it burns at a fixed rate into heat and soot, and the burnt gas expands (a divergence source in
+   the pressure solve, after Nguyen, Fedkiw and Jensen 2002); dT/dt = -c T⁴ integrated exactly, plus a linear
+   mixing loss, so the core stays hot and the tips end;
+3. forces: buoyancy, soot weight, wind, a swirl in hot gas only, vorticity confinement (Fedkiw, Stam and Jensen
+   2001);
+4. projection: Jacobi, warm-started from the last step's pressure; interior cells take a branch-free 7-point
+   stencil, boundary rows apply solid (Neumann) and open (p = 0) sides.
+
+The renderer reads a per-cell look (blackbody colour of the temperature through a 512-entry table of Helland's
+fit, brightness rising ~T⁶ above a glow point; a faint blue where fuel is burning; soot extinction) and, after
+TAA, marches each pixel's ray through the box of active cells up to the visible surface: emission added, soot
+absorbing, the background fetched from a heat-shimmer offset. Light reaches the scene through three short-ranged
+point lights at the heat-weighted centres of the flames' thirds (firebox, hearth) and one spot just in front of
+the opening with a cone narrower than a half space, so nothing behind the opening is reachable and light cannot
+leak through walls without a shadow map. The solver pre-rolls 1.5 s when created; it allocates nothing after.
+
 ### 3.9 Post
 - Motion blur (optional, `motion_blur` = shutter as a fraction of the frame): screen-space motion vectors
   (camera + mesh motion) feed McGuire et al.'s reconstruction filter: 8x8 tile max velocity, 3x3 neighbourhood
@@ -280,6 +302,7 @@ geo/        mesh struct, builders, OBJ loader; gltf/ glTF 2.0 loader with a mini
 web/        (crate glint-web) C-ABI wasm module for the browser gallery in /web
 png/        snapshot writer and texture reader; inflate/ DEFLATE + zlib decoder; deflate/ encoder; jpeg/ JPEG decoder (baseline + progressive)
 scene/      nodes, materials, lights, camera, animation tracks, particles
+fire/       combustion solver (fuel, heat, soot, velocity) and its render look
 render/     raster, shadow, light, ao, gi, taa, post
 glyph/      modes, dither, colour quantise
 present/    cell diff, ansi encoder, frame pacing

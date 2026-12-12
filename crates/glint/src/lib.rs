@@ -28,6 +28,7 @@
 
 pub mod bvh;
 pub mod deflate;
+pub mod fire;
 pub mod font;
 pub mod geo;
 pub mod gif;

@@ -21,6 +21,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("monolith", include_str!("../../../presets/monolith/monolith.glint")),
     ("planet", include_str!("../../../presets/planet/planet.glint")),
     ("aurora", include_str!("../../../presets/aurora/aurora.glint")),
+    ("fireplace", include_str!("../../../presets/fireplace/fireplace.glint")),
     ("clockwork", include_str!("../../../presets/clockwork/clockwork.glint")),
     ("orbs", include_str!("../../../presets/orbs/orbs.glint")),
 ];
