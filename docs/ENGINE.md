@@ -57,7 +57,8 @@ katana costs about the same as a cube.
 
 - Vertex stage: model -> clip, near-plane clip (Sutherland-Hodgman against w >= near). No back-face cull:
   meshes are two-sided and the shader flips normals that face away.
-- Bounding-box scan with edge functions at pixel centres, scalar (SIMD and tile binning are on the roadmap);
+- Edge functions at pixel centres, scalar: per row, the span where all three barycentrics can be non-negative
+  is solved analytically (they are linear in x) and only that is scanned (SIMD and tile binning are on the roadmap);
   perspective-correct barycentrics from 1/w; depth is view-space w, nearest wins.
 - Per pixel writes: view depth, world position, normal, object-space position (procedural patterns are
   evaluated on it, so they stick to moving meshes), UV (glTF textures), material id. Surface properties

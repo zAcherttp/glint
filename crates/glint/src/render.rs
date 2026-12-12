@@ -93,9 +93,38 @@ fn raster_tri(w: usize, h: usize, v: [(f32, f32, f32); 3], mut f: impl FnMut(usi
     if minx > maxx || miny > maxy {
         return;
     }
+    // each barycentric is linear in x along a row: l = k + s * x. Solving l >= -eps for all three gives the
+    // row's covered span; scan that (one pixel of slack each side, the exact test below still decides)
+    let e = [(c, b), (a, c)];
     for py in miny..=maxy {
         let y = py as f32 + 0.5;
-        for px in minx..=maxx {
+        let (mut lo, mut hi) = (minx as f32, maxx as f32 + 1.0);
+        let mut span = |k: f32, s: f32| {
+            if s.abs() < 1e-12 {
+                if k < -1e-6 {
+                    hi = lo - 1.0;
+                }
+            } else if s > 0.0 {
+                lo = lo.max((-1e-6 - k) / s);
+            } else {
+                hi = hi.min((-1e-6 - k) / s);
+            }
+        };
+        let mut ks = [0.0f32; 2];
+        let mut ss = [0.0f32; 2];
+        for (j, (p, q)) in e.iter().enumerate() {
+            ss[j] = -(p.1 - q.1) * inv;
+            ks[j] = ((p.0 - q.0) * (y - q.1) + (p.1 - q.1) * q.0) * inv;
+            span(ks[j], ss[j]);
+        }
+        // l2 = 1 - l0 - l1
+        span(1.0 - ks[0] - ks[1], -ss[0] - ss[1]);
+        if lo > hi || lo.is_nan() || hi.is_nan() {
+            continue;
+        }
+        let x0 = ((lo - 0.5).floor() as i64 - 1).max(minx);
+        let x1 = ((hi - 0.5).ceil() as i64 + 1).min(maxx);
+        for px in x0..=x1 {
             let x = px as f32 + 0.5;
             let l0 = ((c.0 - b.0) * (y - b.1) - (c.1 - b.1) * (x - b.0)) * inv;
             let l1 = ((a.0 - c.0) * (y - c.1) - (a.1 - c.1) * (x - c.0)) * inv;
