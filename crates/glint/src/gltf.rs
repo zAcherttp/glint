@@ -2,7 +2,7 @@
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
 //! (matrix or TRS) applied. Materials come along as PBR factors plus base-colour, metallic-roughness,
-//! emissive and normal textures (PNG or baseline JPEG) with the UV set they name (`Geo::parts`, one part
+//! emissive and normal textures (PNG or JPEG) with the UV set they name (`Geo::parts`, one part
 //! index per triangle), used when the preset names no material. Tangents are derived per triangle from the
 //! UVs (a `TANGENT` attribute is ignored). Occlusion maps, samplers (textures always repeat), sparse
 //! accessors, skins and animation are ignored.
@@ -491,7 +491,7 @@ pub fn load(path: &Path) -> Result<Geo, String> {
 }
 
 /// glTF materials as PBR factors plus the base-colour, metallic-roughness and emissive textures (PNG or
-/// baseline JPEG), and the normal map. Missing factors take the spec defaults; occlusion maps are ignored.
+/// JPEG), and the normal map. Missing factors take the spec defaults; occlusion maps are ignored.
 fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
     let json = &doc.json;
     let list = json.get("materials").map(Json::arr).unwrap_or(&[]);
@@ -537,7 +537,7 @@ fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
 }
 
 /// Decode glTF texture `ti` (image from a bufferView, a data: URI or a file next to the model): PNG or
-/// baseline JPEG.
+/// JPEG (baseline or progressive).
 fn texture(doc: &Doc, dir: &Path, ti: usize, srgb: bool) -> Option<std::sync::Arc<Texture>> {
     let src = doc.json.get("textures")?.at(ti)?.get("source")?.idx()?;
     let img = doc.json.get("images")?.at(src)?;

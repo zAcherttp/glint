@@ -68,8 +68,8 @@ katana costs about the same as a cube.
 - Thin glass goes into a second G-buffer and is composited over the opaque result.
 - Sub-pixel jitter from Halton(2,3) per frame (feeds TAA).
 
-Textures: PNG (own inflate, every colour type and filter) and baseline JPEG (Huffman, any subsampling with
-libjpeg-style bilinear chroma), decoded once at load to linear RGB and sampled bilinearly with wrap. No mip
+Textures: PNG (own inflate, every colour type and filter) and JPEG (Huffman, baseline or progressive with
+successive approximation, any subsampling, libjpeg-style bilinear chroma), decoded once at load to linear RGB and sampled bilinearly with wrap. No mip
 maps: TAA averages the shimmer of distant texels.
 
 ### 3.3 Shadows
@@ -234,7 +234,7 @@ platform/   term size, raw mode, write, time, signals   (only OS-touching code)
 math/       vec, mat4, quat, simd helpers, noise, halton, blue noise
 geo/        mesh struct, builders, OBJ loader; gltf/ glTF 2.0 loader with a minimal JSON parser
 web/        (crate glint-web) C-ABI wasm module for the browser gallery in /web
-png/        snapshot writer and texture reader; inflate/ DEFLATE + zlib decoder; jpeg/ baseline JPEG decoder
+png/        snapshot writer and texture reader; inflate/ DEFLATE + zlib decoder; jpeg/ JPEG decoder (baseline + progressive)
 scene/      nodes, materials, lights, camera, animation tracks, particles
 render/     raster, shadow, light, ao, gi, taa, post
 glyph/      modes, dither, colour quantise

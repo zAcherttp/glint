@@ -30,7 +30,7 @@ pub struct Part {
     pub emissive: V3,
     /// UV set the textures use (`TEXCOORD_n`)
     pub uv_set: u8,
-    /// decoded textures (PNG or baseline JPEG)
+    /// decoded textures (PNG or JPEG)
     pub maps: crate::scene::Maps,
 }
 

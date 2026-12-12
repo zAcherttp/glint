@@ -134,12 +134,12 @@ impl std::fmt::Debug for Texture {
 }
 
 impl Texture {
-    /// Load a PNG or baseline JPEG (sRGB) as linear RGB; alpha is dropped.
+    /// Load a PNG or JPEG (sRGB) as linear RGB; alpha is dropped.
     pub fn load(path: &Path) -> Result<Texture, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Texture::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
-    /// Decode PNG or baseline JPEG bytes (sniffed from the signature).
+    /// Decode PNG or JPEG bytes (sniffed from the signature).
     pub fn decode(bytes: &[u8]) -> Result<Texture, String> {
         Texture::decode_as(bytes, true)
     }

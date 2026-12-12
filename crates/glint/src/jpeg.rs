@@ -1,6 +1,7 @@
-//! Baseline JPEG decoder (SOF0/SOF1, Huffman, 8-bit): greyscale or YCbCr, any chroma subsampling,
-//! interleaved and single-component scans, restart markers. Progressive and arithmetic-coded files are
-//! refused with an error. Used for glTF textures and the `image` pattern. Dependency-free.
+//! JPEG decoder (baseline SOF0/SOF1 and progressive SOF2, Huffman, 8-bit): greyscale, YCbCr or Adobe RGB,
+//! any chroma subsampling, interleaved and single-component scans, spectral selection and successive
+//! approximation, restart markers. Lossless and arithmetic-coded files are refused with an error. Used for
+//! glTF textures and the `image` pattern. Dependency-free.
 
 use crate::png::Rgba;
 
@@ -138,6 +139,8 @@ struct Comp {
     td: usize,
     ta: usize,
     decoded: bool,
+    /// progressive only: quantised coefficients, 64 per block in natural order, `bw * bh` blocks
+    coefs: Vec<i32>,
 }
 
 fn idct_table() -> [[f32; 8]; 8] {
@@ -196,6 +199,7 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
     let (mut hmax, mut vmax) = (1usize, 1usize);
     let mut restart = 0usize;
     let mut adobe: Option<u8> = None;
+    let mut prog = false;
     let t = idct_table();
     let mut at = 2;
     loop {
@@ -206,8 +210,20 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
         while at < d.len() && d[at] == 0xFF {
             at += 1;
         }
-        let Some(&m) = d.get(at) else { return Err("jpeg: no image data".into()) };
+        let m = d.get(at).copied();
         at += 1;
+        // a progressive image is complete at EOI; a truncated one shows what its scans so far refined
+        let rgb = |comps: &[Comp]| {
+            let ids: Vec<u8> = comps.iter().map(|c| c.id).collect();
+            comps.len() == 3 && (adobe == Some(0) || (adobe.is_none() && ids == b"RGB"))
+        };
+        if prog && matches!(m, None | Some(0xD9)) && comps.iter().any(|c| c.decoded) {
+            for c in comps.iter_mut() {
+                finish_coefs(c, &qt, &t);
+            }
+            return Ok(assemble(&comps, w, h, hmax, vmax, rgb(&comps)));
+        }
+        let Some(m) = m else { return Err("jpeg: no image data".into()) };
         match m {
             0xD8 | 0x01 | 0xD0..=0xD7 => continue,
             0xD9 => return Err("jpeg: no scan before end of image".into()),
@@ -249,7 +265,11 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                     i += 17 + n;
                 }
             }
-            0xC0 | 0xC1 => {
+            0xC0..=0xC2 => {
+                if !comps.is_empty() {
+                    return Err("jpeg: second frame header".into());
+                }
+                prog = m == 0xC2;
                 if seg.len() < 6 || seg[0] != 8 {
                     return Err("jpeg: only 8-bit samples are supported".into());
                 }
@@ -280,6 +300,7 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                         td: 0,
                         ta: 0,
                         decoded: false,
+                        coefs: Vec::new(),
                     });
                 }
                 hmax = comps.iter().map(|c| c.h).max().unwrap_or(1);
@@ -289,10 +310,13 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                     c.bw = mx * c.h;
                     c.bh = my * c.v;
                     c.plane = vec![0; c.bw * 8 * c.bh * 8];
+                    if prog {
+                        c.coefs = vec![0; c.bw * c.bh * 64];
+                    }
                 }
             }
-            0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
-                return Err("jpeg: progressive, lossless or arithmetic-coded JPEG is not supported".into());
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+                return Err("jpeg: lossless or arithmetic-coded JPEG is not supported".into());
             }
             0xDD => restart = be16(seg, 0)?,
             // Adobe APP14: transform 0 means the three components are RGB, not YCbCr
@@ -311,15 +335,26 @@ pub fn decode(d: &[u8]) -> Result<Rgba, String> {
                     sc.push(ci);
                 }
                 at += len;
-                at = scan(d, at, &mut comps, &sc, &qt, &dc, &ac, restart, w, h, hmax, vmax, &t)?;
+                if prog {
+                    let p = seg.get(1 + ns * 2..4 + ns * 2).ok_or("jpeg: short SOS")?;
+                    let spec =
+                        Spec { ss: p[0] as usize, se: p[1] as usize, ah: (p[2] >> 4) as u32, al: (p[2] & 15) as u32 };
+                    if spec.ss > spec.se || spec.se > 63 || spec.al > 13 || (spec.ss == 0 && spec.se != 0) {
+                        return Err("jpeg: bad progressive scan parameters".into());
+                    }
+                    if spec.ss > 0 && sc.len() != 1 {
+                        return Err("jpeg: interleaved AC scan".into());
+                    }
+                    at = scan_prog(d, at, &mut comps, &sc, &dc, &ac, restart, w, h, hmax, vmax, spec)?;
+                } else {
+                    at = scan(d, at, &mut comps, &sc, &qt, &dc, &ac, restart, w, h, hmax, vmax, &t)?;
+                }
                 for &ci in &sc {
                     comps[ci].decoded = true;
                 }
-                if comps.iter().all(|c| c.decoded) {
+                if !prog && comps.iter().all(|c| c.decoded) {
                     // RGB when Adobe says so, or (no Adobe marker) when the component ids spell R, G, B
-                    let ids: Vec<u8> = comps.iter().map(|c| c.id).collect();
-                    let rgb = comps.len() == 3 && (adobe == Some(0) || (adobe.is_none() && ids == b"RGB"));
-                    return Ok(assemble(&comps, w, h, hmax, vmax, rgb));
+                    return Ok(assemble(&comps, w, h, hmax, vmax, rgb(&comps)));
                 }
                 continue;
             }
@@ -396,7 +431,7 @@ fn scan(
                             if k > 63 {
                                 return Err("jpeg: AC coefficients overrun the block".into());
                             }
-                            coef[ZZ[k]] = (b.receive(s) * q[k] as i32) as f32;
+                            coef[ZZ[k]] = b.receive(s) as f32 * q[k] as f32;
                             k += 1;
                         }
                         let (blx, bly) = if sc.len() == 1 { (ux, uy) } else { (ux * c.h + bx, uy * c.v + by) };
@@ -415,6 +450,184 @@ fn scan(
         p += 1;
     }
     Ok(p)
+}
+
+/// Progressive scan header: spectral band `ss..=se` (zigzag), successive-approximation bits `ah` / `al`.
+#[derive(Clone, Copy)]
+struct Spec {
+    ss: usize,
+    se: usize,
+    ah: u32,
+    al: u32,
+}
+
+/// One progressive scan into the components' coefficient buffers (ITU T.81 G.1.2; the refinement logic
+/// follows libjpeg's `decode_mcu_AC_refine`).
+#[allow(clippy::too_many_arguments)]
+fn scan_prog(
+    d: &[u8],
+    start: usize,
+    comps: &mut [Comp],
+    sc: &[usize],
+    dc: &[Huff; 4],
+    ac: &[Huff; 4],
+    restart: usize,
+    w: usize,
+    h: usize,
+    hmax: usize,
+    vmax: usize,
+    sp: Spec,
+) -> Result<usize, String> {
+    let mut b = Bits { d, pos: start, buf: 0, cnt: 0 };
+    for &ci in sc {
+        comps[ci].dc_pred = 0;
+    }
+    let single = sc.len() == 1;
+    let (units_x, units_y) = if single {
+        let c = &comps[sc[0]];
+        ((w * c.h).div_ceil(hmax).div_ceil(8), (h * c.v).div_ceil(vmax).div_ceil(8))
+    } else {
+        (w.div_ceil(8 * hmax), h.div_ceil(8 * vmax))
+    };
+    let (p1, m1) = (1i32 << sp.al, -1i32 << sp.al);
+    let mut eobrun = 0u32;
+    let mut n = 0usize;
+    for uy in 0..units_y {
+        for ux in 0..units_x {
+            if restart > 0 && n > 0 && n % restart == 0 {
+                b.restart();
+                eobrun = 0;
+                for &ci in sc {
+                    comps[ci].dc_pred = 0;
+                }
+            }
+            n += 1;
+            for &ci in sc {
+                let (bh_, bv_) = if single { (1, 1) } else { (comps[ci].h, comps[ci].v) };
+                for by in 0..bv_ {
+                    for bx in 0..bh_ {
+                        let c = &mut comps[ci];
+                        let (blx, bly) = if single { (ux, uy) } else { (ux * c.h + bx, uy * c.v + by) };
+                        let mut scratch = [0i32; 64];
+                        let blk: &mut [i32] = if blx < c.bw && bly < c.bh {
+                            let o = (bly * c.bw + blx) * 64;
+                            &mut c.coefs[o..o + 64]
+                        } else {
+                            &mut scratch
+                        };
+                        if sp.ss == 0 {
+                            if sp.ah == 0 {
+                                let s = b.decode(&dc[c.td])? as u32;
+                                if s > 11 {
+                                    return Err("jpeg: bad DC category".into());
+                                }
+                                c.dc_pred = (c.dc_pred + b.receive(s)).clamp(-(1 << 16), 1 << 16);
+                                blk[0] = c.dc_pred << sp.al;
+                            } else if b.bit() == 1 {
+                                blk[0] |= p1;
+                            }
+                        } else if sp.ah == 0 {
+                            if eobrun > 0 {
+                                eobrun -= 1;
+                                continue;
+                            }
+                            let mut k = sp.ss;
+                            while k <= sp.se {
+                                let rs = b.decode(&ac[c.ta])?;
+                                let (r, s) = ((rs >> 4) as u32, (rs & 15) as u32);
+                                if s == 0 {
+                                    if r < 15 {
+                                        eobrun = (1 << r) - 1 + b.bits(r);
+                                        break;
+                                    }
+                                    k += 16;
+                                    continue;
+                                }
+                                k += r as usize;
+                                if k > sp.se {
+                                    return Err("jpeg: AC coefficients overrun the band".into());
+                                }
+                                blk[ZZ[k]] = b.receive(s) * p1;
+                                k += 1;
+                            }
+                        } else {
+                            let mut k = sp.ss;
+                            let refine = |blk: &mut [i32], z: usize, b: &mut Bits| {
+                                if b.bit() == 1 && blk[z] & p1 == 0 {
+                                    blk[z] += if blk[z] >= 0 { p1 } else { m1 };
+                                }
+                            };
+                            if eobrun == 0 {
+                                while k <= sp.se {
+                                    let rs = b.decode(&ac[c.ta])?;
+                                    let (mut r, s) = ((rs >> 4) as i32, (rs & 15) as u32);
+                                    let mut val = 0;
+                                    if s != 0 {
+                                        if s != 1 {
+                                            return Err("jpeg: bad refinement code".into());
+                                        }
+                                        val = if b.bit() == 1 { p1 } else { m1 };
+                                    } else if r != 15 {
+                                        eobrun = (1 << r) + b.bits(r as u32);
+                                        break;
+                                    }
+                                    while k <= sp.se {
+                                        let z = ZZ[k];
+                                        if blk[z] != 0 {
+                                            refine(blk, z, &mut b);
+                                        } else {
+                                            r -= 1;
+                                            if r < 0 {
+                                                break;
+                                            }
+                                        }
+                                        k += 1;
+                                    }
+                                    if val != 0 {
+                                        if k > sp.se {
+                                            return Err("jpeg: refinement overruns the band".into());
+                                        }
+                                        blk[ZZ[k]] = val;
+                                    }
+                                    k += 1;
+                                }
+                            }
+                            if eobrun > 0 {
+                                while k <= sp.se {
+                                    if blk[ZZ[k]] != 0 {
+                                        refine(blk, ZZ[k], &mut b);
+                                    }
+                                    k += 1;
+                                }
+                                eobrun -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut p = b.pos;
+    while p + 1 < d.len() && !(d[p] == 0xFF && d[p + 1] != 0 && !(0xD0..=0xD7).contains(&d[p + 1])) {
+        p += 1;
+    }
+    Ok(p)
+}
+
+/// Dequantise and inverse-transform a progressive component's coefficients into its sample plane.
+fn finish_coefs(c: &mut Comp, qt: &[[u16; 64]; 4], t: &[[f32; 8]; 8]) {
+    let q = &qt[c.tq];
+    let stride = c.bw * 8;
+    let mut coef = [0.0f32; 64];
+    for bly in 0..c.bh {
+        for blx in 0..c.bw {
+            let o = (bly * c.bw + blx) * 64;
+            for (k, &z) in ZZ.iter().enumerate() {
+                coef[z] = c.coefs[o + z] as f32 * q[k] as f32;
+            }
+            idct(&coef, t, &mut c.plane[bly * 8 * stride + blx * 8..], stride);
+        }
+    }
 }
 
 fn assemble(comps: &[Comp], w: usize, h: usize, hmax: usize, vmax: usize, rgb: bool) -> Rgba {

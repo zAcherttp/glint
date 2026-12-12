@@ -45,7 +45,7 @@ Content
 - [x] Baseline JPEG decoder (glTF textures, `image` pattern)
 - [x] glTF metallic-roughness and emissive textures
 - [x] Normal maps (glTF `normalTexture`, tangents derived from UVs per triangle)
-- [ ] Progressive JPEG
+- [x] Progressive JPEG (spectral selection, successive approximation, restarts)
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning

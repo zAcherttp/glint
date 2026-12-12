@@ -86,12 +86,14 @@ fn gltf_texture_and_uvs() {
     assert_eq!(g.parts[0].metallic, 0.0);
 }
 
-/// Baseline JPEGs from libjpeg (via PIL): 4:4:4, 4:2:2, 4:2:0, greyscale and restart markers, at an odd size.
+/// JPEGs from libjpeg (via PIL), baseline and progressive: 4:4:4, 4:2:2, 4:2:0, greyscale and restart
+/// markers, at an odd size.
 /// IDCT rounding differs a little between decoders (measured: mean diff 0.01-0.27 of 255), hence a tolerance.
 #[test]
 fn jpeg_fixtures_decode_close_to_libjpeg() {
     // jrgb: RGB components marked by an Adobe APP14 segment (transform 0), no YCbCr conversion
-    for name in ["j444", "j422", "j420", "jgray", "jrst", "jrgb"] {
+    // jp*: progressive (spectral selection + successive approximation), jprst with restart markers
+    for name in ["j444", "j422", "j420", "jgray", "jrst", "jrgb", "jp444", "jp420", "jpgray", "jprst", "jprog"] {
         let bytes = std::fs::read(data(&format!("{name}.jpg"))).unwrap();
         let img = glintfx::jpeg::decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!((img.w, img.h), (37, 23), "{name}");
@@ -106,10 +108,21 @@ fn jpeg_fixtures_decode_close_to_libjpeg() {
 }
 
 #[test]
-fn progressive_jpeg_is_refused_and_mutations_never_panic() {
-    let prog = std::fs::read(data("jprog.jpg")).unwrap();
-    assert!(glintfx::jpeg::decode(&prog).err().is_some_and(|e| e.contains("progressive")));
-    let src = std::fs::read(data("j420.jpg")).unwrap();
+fn mutated_jpegs_never_panic() {
+    for name in ["j420", "jp420"] {
+        fuzz_jpeg(&std::fs::read(data(&format!("{name}.jpg"))).unwrap());
+    }
+}
+
+/// A progressive file cut short still decodes: the scans that arrived, at their precision.
+#[test]
+fn truncated_progressive_jpeg_shows_its_first_scans() {
+    let src = std::fs::read(data("jp420.jpg")).unwrap();
+    let img = glintfx::jpeg::decode(&src[..src.len() * 2 / 3]).expect("partial progressive decode");
+    assert_eq!((img.w, img.h), (37, 23));
+}
+
+fn fuzz_jpeg(src: &[u8]) {
     let mut seed = 0x1234_5678_u32;
     let mut rnd = move || {
         seed ^= seed << 13;
@@ -118,7 +131,7 @@ fn progressive_jpeg_is_refused_and_mutations_never_panic() {
         seed
     };
     for _ in 0..1500 {
-        let mut b = src.clone();
+        let mut b = src.to_vec();
         for _ in 0..1 + rnd() % 4 {
             let i = rnd() as usize % b.len();
             b[i] = rnd() as u8;
