@@ -530,8 +530,15 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
     let mut particles = Vec::new();
     let mut sdfs = Vec::new();
 
-    for (si, s) in doc.sections.iter().enumerate() {
-        let seed = si as u32 * 7919 + 13;
+    for s in &doc.sections {
+        // seed from the section identity, not its position: adding a section must not change how the
+        // others animate (drift, flicker, metaballs)
+        let seed = s
+            .kind
+            .bytes()
+            .chain([b':'])
+            .chain(s.name.bytes())
+            .fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
         match s.kind.as_str() {
             "material" => {
                 let m = Material {
@@ -578,8 +585,8 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     name: s.name.clone(),
                     parent,
                     pos: track(s, "position", V3::ZERO, seed, &mut warn),
-                    rot: track(s, "rotation", V3::ZERO, seed + 1, &mut warn),
-                    scale: track(s, "scale", V3::ONE, seed + 2, &mut warn),
+                    rot: track(s, "rotation", V3::ZERO, seed.wrapping_add(1), &mut warn),
+                    scale: track(s, "scale", V3::ONE, seed.wrapping_add(2), &mut warn),
                     geo: geos.len() - 1,
                     material,
                     visible: s.b("visible", true),
@@ -599,7 +606,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     dir: s.v("direction", v3(0.0, -1.0, 0.0)).norm(),
                     target: s.v("target", V3::ZERO),
                     color: s.c("color", V3::ONE),
-                    intensity: track1(s, "intensity", 1.0, seed + 1, &mut warn),
+                    intensity: track1(s, "intensity", 1.0, seed.wrapping_add(1), &mut warn),
                     range: s.f("range", 10.0),
                     size: s.get("size").and_then(Val::vec2).unwrap_or((1.0, 1.0)),
                     shadow: s.b("shadow", false),

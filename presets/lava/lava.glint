@@ -47,9 +47,9 @@ metallic  = 0.85
 roughness = 0.3
 
 [sdf blobs]
-shape    = metaballs(7, 0.17, 0.035)
-bounds   = 0.28 1.0 0.28
-smooth   = 0.28
+shape    = metaballs(8, 0.12, 0.035)
+bounds   = 0.22 0.95 0.22
+smooth   = 0.18
 material = wax
 pools    = on
 
