@@ -283,6 +283,11 @@ impl Glypher {
                                 + atl(gx, gy + dy))
                                 * (1.0 / 6.0);
                         }
+                        // flat light (no shape inside the cell, none at its edges): the brightness ramp reads
+                        // better than the narrow glyphs whose coverage happens to be even
+                        let (lo, hi) = v.iter().fold((1.0f32, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+                        let mean = v.iter().sum::<f32>() / 6.0;
+                        let flat = cfg.shape_flat > 0.0 && hi - lo < cfg.shape_flat * hi.max(0.05);
                         // directional contrast: a circle next to brighter light just outside the cell is
                         // crushed, so the glyph hugs the edge instead of straddling it
                         if cfg.shape_edges > 1.0 {
@@ -302,7 +307,14 @@ impl Glypher {
                                 *x = crush(*x, m, cfg.shape_contrast);
                             }
                         }
-                        let ch = if m < 0.02 { ' ' } else { shape_cache.get(&v) };
+                        let ch = if m < 0.02 {
+                            ' '
+                        } else if flat {
+                            let ramp = &cfg.ramp;
+                            ramp[((mean * (ramp.len() - 1) as f32).round() as usize).min(ramp.len() - 1)]
+                        } else {
+                            shape_cache.get(&v)
+                        };
                         if ch == ' ' {
                             Cell { ch: ' ', fg: bg8, bg: bg8 }
                         } else {
