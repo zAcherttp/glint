@@ -53,7 +53,7 @@ terminal), or any quoted string such as `" .oO@"`), `color` (truecolor|256|16), 
 `exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),
 `ao_radius`, `gi` (strength, 0=off), `ssr` (screen-space reflection strength, 0=off; surfaces with
 roughness under ~0.6 reflect what is on screen), `ssr_dist` (max reflection ray length), `contact_shadows` (screen-space contact shadow ray length in world units, 0 = off; adds the small crevice and seating shadows the shadow map blurs away), `taa` (on|off), `motion_blur` (shutter as a fraction of a frame: 0 = off, 0.5 = film-like, 1+ = streaky;
-camera and mesh motion), `vignette`, `grain`, `contrast`, `saturation`,
+camera and mesh motion), `streaks` (anamorphic lens streaks: bright highlights smear horizontally, blue-tinted; 0 = off, 0.3 = subtle), `flare` (lens ghosts mirrored through the frame centre; 0 = off), `chroma` (chromatic aberration at the frame edge, in source pixels; 0 = off, 0..8), `vignette`, `grain`, `contrast`, `saturation`,
 `lift`, `gain`, `tint_shadows` / `tint_mids` / `tint_highlights` (split-tone colour grade: colours that multiply the image, weighted by display brightness; white = neutral, e.g. teal shadows `#7fb0c8` with warm highlights `#ffe6c8`), `dither` (bayer|halftone|none: the threshold pattern for `levels` and the ASCII ramp), `halftone_angle`, `halftone_cell` (the halftone screen, also used by `halftone` mode).
 
 ### `[environment]`

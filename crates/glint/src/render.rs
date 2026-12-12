@@ -573,6 +573,9 @@ impl Renderer {
         for c in self.hdr.iter_mut() {
             *c *= exposure;
         }
+        if cfg.streaks > 0.0 || cfg.flare > 0.0 {
+            lens(&mut self.hdr, w, h, cfg.streaks, cfg.flare, cfg.bloom_threshold);
+        }
         if cfg.bloom > 0.0 {
             bloom(&mut self.hdr, w, h, cfg.bloom, cfg.bloom_threshold);
         }
@@ -1546,7 +1549,20 @@ fn grade(hdr: &[V3], out: &mut [V3], w: usize, h: usize, cfg: &RenderCfg, pa: f3
     par_rows(out, w, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let i = y * w + x;
-            let mut d = tone(hdr[i], cfg);
+            let mut d = if cfg.chroma > 0.0 {
+                // lateral chromatic aberration: red sampled outward, blue inward, growing with radius^2
+                let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+                let (dx, dy) = ((x as f32 + 0.5 - cx) / cx, (y as f32 + 0.5 - cy) / cy);
+                let k = cfg.chroma * (dx * dx + dy * dy) * 0.5;
+                let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+                let (ox, oy) = (dx / len * k, dy / len * k / pa.max(0.25));
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let r = sample_bilinear(hdr, w, h, px + ox, py + oy).x;
+                let b = sample_bilinear(hdr, w, h, px - ox, py - oy).z;
+                tone(v3(r, hdr[i].y, b), cfg)
+            } else {
+                tone(hdr[i], cfg)
+            };
             if cfg.vignette > 0.0 {
                 let u = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * aspect.min(2.0) / aspect.max(1.0);
                 let v = ((y as f32 + 0.5) / h as f32 - 0.5) * 2.0;
@@ -1982,4 +1998,81 @@ fn motion_blur(
             *o = sum / wsum;
         }
     });
+}
+
+/// Lens effects on the HDR frame. Streaks: the bright pass smeared horizontally by a two-way exponential
+/// (IIR) filter per row, so a streak a third of the frame long costs O(w) per row; tinted cool like an
+/// anamorphic lens. Ghosts: the blurred bright pass at quarter resolution, sampled along the line through
+/// the frame centre (three ghosts, red / green / blue slightly apart), faded towards the edges.
+fn lens(hdr: &mut [V3], w: usize, h: usize, streaks: f32, flare: f32, threshold: f32) {
+    // only the hottest light makes lens artefacts: a higher knee than bloom, squared so glows stay out
+    let knee = (threshold * 2.0).max(1.5);
+    let bright: Vec<V3> = hdr
+        .iter()
+        .map(|c| {
+            let l = c.max_c();
+            let k = ((l - knee) / (l + 1e-4)).max(0.0);
+            *c * (k * k)
+        })
+        .collect();
+    if streaks > 0.0 {
+        let decay = (-1.0 / (0.06 * w as f32).max(1.0)).exp();
+        let norm = (1.0 - decay) * 0.5;
+        let tint = v3(0.55, 0.7, 1.0);
+        let b = &bright;
+        par_rows(hdr, w, |y, row| {
+            let src = &b[y * w..(y + 1) * w];
+            let mut fwd = vec![V3::ZERO; w];
+            let mut acc = V3::ZERO;
+            for x in 0..w {
+                acc = acc * decay + src[x];
+                fwd[x] = acc;
+            }
+            acc = V3::ZERO;
+            for x in (0..w).rev() {
+                acc = acc * decay + src[x];
+                // the pixel itself is in both passes: count it once
+                let s = fwd[x] + acc - src[x];
+                row[x] += v3(s.luma(), s.luma(), s.luma()).lerp(s, 0.3) * tint * (norm * streaks);
+            }
+        });
+    }
+    if flare > 0.0 {
+        let (mut q, mut qw, mut qh) = downsample(&bright, w, h);
+        for _ in 0..1 {
+            let (d, dw, dh) = downsample(&q, qw, qh);
+            (q, qw, qh) = (d, dw, dh);
+        }
+        blur3(&mut q, qw, qh);
+        blur3(&mut q, qw, qh);
+        let q = &q;
+        par_rows(hdr, w, |y, row| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let (gx, gy) = (0.5 - u, 0.5 - v);
+                let mut s = V3::ZERO;
+                for (k, scale) in [(0usize, 1.0f32), (1, 0.55), (2, -0.35)] {
+                    let mut c = V3::ZERO;
+                    for (ch, spread) in [(0usize, 1.04f32), (1, 1.0), (2, 0.96)] {
+                        let su = 0.5 - gx * scale * spread;
+                        let sv = 0.5 - gy * scale * spread;
+                        if !(0.0..1.0).contains(&su) || !(0.0..1.0).contains(&sv) {
+                            continue;
+                        }
+                        let p = sample_bilinear(q, qw, qh, su * qw as f32, sv * qh as f32);
+                        let val = [p.x, p.y, p.z][ch];
+                        match ch {
+                            0 => c.x = val,
+                            1 => c.y = val,
+                            _ => c.z = val,
+                        }
+                    }
+                    // ghosts fade towards the frame edge
+                    let r = ((gx * scale).powi(2) + (gy * scale).powi(2)).sqrt();
+                    s += c * (1.0 - smoothstep(0.2, 0.7, r)) * [0.5, 0.35, 0.25][k];
+                }
+                *o += s * flare;
+            }
+        });
+    }
 }

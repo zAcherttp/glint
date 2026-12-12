@@ -440,6 +440,12 @@ pub struct RenderCfg {
     pub shape_flat: f32,
     /// motion blur: shutter as a fraction of the frame interval (0 = off, 0.5 = a 180-degree shutter)
     pub motion_blur: f32,
+    /// anamorphic streaks: horizontal smears of the brightest light (0 = off)
+    pub streaks: f32,
+    /// lens ghosts: bright light mirrored through the frame centre with colour fringes (0 = off)
+    pub flare: f32,
+    /// chromatic aberration: red / blue split towards the frame edge, in pixels at the corners (0 = off)
+    pub chroma: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -629,6 +635,9 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         shape_edges: r.f("shape_edges", 2.0).clamp(1.0, 8.0),
         shape_flat: r.f("shape_flat", 0.25).clamp(0.0, 1.0),
         motion_blur: r.f("motion_blur", 0.0).clamp(0.0, 2.0),
+        streaks: r.f("streaks", 0.0).max(0.0),
+        flare: r.f("flare", 0.0).max(0.0),
+        chroma: r.f("chroma", 0.0).clamp(0.0, 8.0),
     };
 
     let bg = e.c("background", V3::splat(0.003));

@@ -30,6 +30,7 @@
 - `shape` mode: ASCII matched by glyph shape (six sampling circles per cell, coverage vectors measured from
   Cascadia Mono, directional and global contrast enhancement; flat cells fall back to the ramp), after Alex Harri's ASCII rendering article.
 - ASCII ramps: `ramp = standard|short|long|blocks` or any quoted string; previews draw unknown glyphs as stipples.
+- Lens effects: `streaks` (anamorphic), `flare` (ghosts), `chroma` (chromatic aberration); all off by default.
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
 - glTF normal maps (`normalTexture` with `scale`); tangents derived from UVs, applied in the G-buffer pass.

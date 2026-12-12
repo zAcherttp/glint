@@ -143,6 +143,9 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
   max, 12 jittered taps along it, weighted by depth order and whether each tap's own blur reaches the pixel.
 - Depth of field (optional): gather over a golden-angle disk sized by each pixel's circle of confusion;
   nearer taps only count where their own blur reaches the pixel.
+- Lens (optional): `streaks` run a two-way IIR along each row over a squared soft-knee bright pass (decay
+  ~6% of the width, blue tint); `flare` samples a quarter-res blurred bright pass at mirrored scales through the
+  centre with a small RGB scale spread. Both before bloom; `chroma` offsets R outward and B inward ∝ r² in grade.
 - Bloom: threshold, 3-level downsample/upsample chain (tiny at this resolution).
 - Exposure, tonemap (AgX default, ACES optional), grade (contrast, saturation, split-tone tints for shadows /
   mids / highlights, lift / gain).

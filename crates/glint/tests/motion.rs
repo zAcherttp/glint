@@ -30,3 +30,28 @@ fn moving_sphere_blurs_static_floor_stays() {
         }
     }
 }
+
+/// Anamorphic streaks spread a hot light sideways, not up and down.
+#[test]
+fn streaks_are_horizontal() {
+    let shot = |streaks: f32| {
+        let src = format!(
+            "[render]\nstreaks = {streaks}\nbloom = 0\nao = 0\ngi = 0\ntaa = off\nscale = 1\nvignette = 0\n\
+             [environment]\nbackground = #000000\nambient = 0\n\
+             [camera]\neye = 0 0 4\ntarget = 0 0 0\n\
+             [material hot]\nbase = #000000\nemissive = #ffffff\nemissive_strength = 40\n\
+             [mesh dot]\ngeometry = sphere(0.08, 12)\nmaterial = hot\n"
+        );
+        let scene = glintfx::load_preset_str(&src, Path::new(".")).unwrap();
+        let (r, _) = glintfx::render_offscreen(&scene, 60, 30, 0.0, 1);
+        (r.w, r.h, r.out)
+    };
+    let (w, h, plain) = shot(0.0);
+    let (_, _, lit) = shot(2.0);
+    let gain = |x: usize, y: usize| (lit[y * w + x] - plain[y * w + x]).len();
+    let (cx, cy) = (w / 2, h / 2);
+    let side = gain(cx + w / 6, cy);
+    let above = gain(cx, cy.saturating_sub(h / 4));
+    assert!(side > 0.01, "streak reaches the side: {side}");
+    assert!(side > above * 5.0, "sideways {side} vs vertical {above}");
+}
