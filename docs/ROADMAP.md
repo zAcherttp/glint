@@ -21,33 +21,35 @@ Status key: done, next, later.
 - Hot reload: edit a `.glint` file, the running screensaver updates within 0.5 s; parse errors shown on screen
 - Golden-image tests (port conformance), clippy clean, CI
 
-## v0.3 — "astonishing" pass (next)
+## v0.3 — "astonishing" pass (in progress)
 Look
 - [ ] Katana detail: visible ito wrap diamonds, tsuba rim catch light, hamon glint as the blade rolls
 - [ ] Contact shadows / screen-space shadows for thin parts
 - [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe
-- [ ] Depth of field (cheap gather blur by CoC) for the macro look
+- [x] Depth of field (gather blur by CoC; camera `aperture`, `focus`)
+- [x] Screen-space reflections (roughness-jittered, history fetch), `puddles` pattern
 - [ ] Temporal stability: variance clipping, history confidence, motion-aware blend
-- [ ] Quadrant (2x2) mode with 2-colour fit per cell: sharper edges than half-block
+- [x] Quadrant (2x2) mode with 2-colour fit per cell: sharper edges than half-block
 - [ ] Per-preset palette / colour-grade LUT (3 values: shadows, mids, highlights)
 
 Content
-- [ ] 5 more presets: `lava` (metaball lamp), `koi` (pond, caustics), `neon` (rainy street, reflections),
-      `monolith` (fog, god rays), `clock` (mechanical gears)
-- [ ] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
+- [x] `lava` (metaball lamp), `neon` (rainy street, reflections), `monolith` (fog, god rays),
+      `clockwork` (spoked gears)
+- [ ] `koi` (pond, caustics)
+- [x] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
 - [ ] GLB loader (meshes, PBR factors), then textures (PNG inflate)
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning
-- [ ] Persistent worker pool (no per-pass thread spawn)
+- [x] Persistent worker pool (no per-pass thread spawn)
 - [ ] Frame budget governor per stage (drop AO samples before resolution)
 - [ ] Idle mode: when the image is converged and static, drop to 2 fps and send nothing
 
 ## v0.4 — real screensaver
 - [ ] Idle detection (start after N minutes of no input) via `glint daemon`
-- [ ] Windows `.scr` wrapper, macOS / Linux launch helpers, tmux `lock-command`
+- [ ] Windows `.scr` wrapper, macOS / Linux launch helpers, tmux `lock-command` (recipe in README)
 - [ ] Preset gallery page (WASM build renders the same frames into a `<pre>`)
-- [ ] `glint record` to asciicast / GIF for sharing presets
+- [x] `glint record` to GIF (asciicast later)
 
 ## v1.0 — Blood port
 - [ ] Port module by module (math, glintfile, geo, scene, render, glyph, present), pure code first

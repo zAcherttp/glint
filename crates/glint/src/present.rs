@@ -50,13 +50,14 @@ impl Presenter {
         new.uses_fg() && !Self::close(o.fg, new.fg, self.threshold)
     }
 
+    /// SGR parameters for one colour (no CSI prefix or final `m`).
     fn sgr(buf: &mut String, c: [u8; 3], fg: bool, depth: ColorDepth) {
         match depth {
             ColorDepth::True => {
-                let _ = write!(buf, "\x1b[{};2;{};{};{}m", if fg { 38 } else { 48 }, c[0], c[1], c[2]);
+                let _ = write!(buf, "{};2;{};{};{}", if fg { 38 } else { 48 }, c[0], c[1], c[2]);
             }
             ColorDepth::C256 => {
-                let _ = write!(buf, "\x1b[{};5;{}m", if fg { 38 } else { 48 }, index256(c));
+                let _ = write!(buf, "{};5;{}", if fg { 38 } else { 48 }, index256(c));
             }
             ColorDepth::C16 => {
                 let i = index16(c);
@@ -66,7 +67,7 @@ impl Presenter {
                     (false, true) => 40 + i as u32,
                     (false, false) => 100 + (i - 8) as u32,
                 };
-                let _ = write!(buf, "\x1b[{code}m");
+                let _ = write!(buf, "{code}");
             }
         }
     }
@@ -79,20 +80,52 @@ impl Presenter {
         for y in 0..self.rows {
             for x in 0..self.cols {
                 let i = y * self.cols + x;
-                let c = cells[i];
+                let mut c = cells[i];
                 if !self.changed(&self.prev[i], &c) {
                     continue;
                 }
-                if cursor != Some((x, y)) {
-                    let _ = write!(self.buf, "\x1b[{};{}H", y + 1, x + 1);
+                match cursor {
+                    Some((cx, cy)) if cy == y && cx == x => {}
+                    // same row: relative move is shorter than an absolute one
+                    Some((cx, cy)) if cy == y && cx < x => {
+                        let n = x - cx;
+                        if n == 1 {
+                            self.buf.push_str("\x1b[C");
+                        } else {
+                            let _ = write!(self.buf, "\x1b[{n}C");
+                        }
+                    }
+                    _ => {
+                        let _ = write!(self.buf, "\x1b[{};{}H", y + 1, x + 1);
+                    }
                 }
-                if self.cur_bg != Some(c.bg) {
-                    Self::sgr(&mut self.buf, c.bg, false, depth);
-                    self.cur_bg = Some(c.bg);
+                // a colour within the threshold of the current pen is drawn with the pen: smooth
+                // gradients then need far fewer SGR sequences
+                let t = self.threshold;
+                if let Some(b) = self.cur_bg.filter(|b| Self::close(*b, c.bg, t)) {
+                    c.bg = b;
                 }
-                if c.uses_fg() && self.cur_fg != Some(c.fg) {
-                    Self::sgr(&mut self.buf, c.fg, true, depth);
-                    self.cur_fg = Some(c.fg);
+                let fg_needed = c.uses_fg();
+                if let Some(f) = self.cur_fg.filter(|f| fg_needed && Self::close(*f, c.fg, t)) {
+                    c.fg = f;
+                }
+                let new_bg = self.cur_bg != Some(c.bg);
+                let new_fg = fg_needed && self.cur_fg != Some(c.fg);
+                if new_bg || new_fg {
+                    // one SGR carries both colours when both change
+                    self.buf.push_str("\x1b[");
+                    if new_bg {
+                        Self::sgr(&mut self.buf, c.bg, false, depth);
+                        self.cur_bg = Some(c.bg);
+                    }
+                    if new_fg {
+                        if new_bg {
+                            self.buf.push(';');
+                        }
+                        Self::sgr(&mut self.buf, c.fg, true, depth);
+                        self.cur_fg = Some(c.fg);
+                    }
+                    self.buf.push('m');
                 }
                 self.buf.push(c.ch);
                 self.prev[i] = Some(c);

@@ -84,6 +84,7 @@ impl Vt {
                         self.x = params[1] as usize - 1;
                     }
                     'm' => self.sgr(&params),
+                    'C' => self.x += params.first().copied().unwrap_or(1) as usize,
                     f => panic!("unexpected CSI final `{f}`"),
                 }
                 continue;
