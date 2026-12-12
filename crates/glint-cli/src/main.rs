@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 const BUILTIN: &[(&str, &str)] = &[
     ("katana", include_str!("../../../presets/katana/katana.glint")),
     ("orbs", include_str!("../../../presets/orbs/orbs.glint")),
+    ("lava", include_str!("../../../presets/lava/lava.glint")),
 ];
 
 const HELP: &str = "\

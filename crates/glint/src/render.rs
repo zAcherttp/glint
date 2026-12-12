@@ -160,6 +160,8 @@ pub struct Renderer {
     pub pixel_aspect: f32,
     g: GBuf,
     aogi: Vec<(f32, V3)>,
+    sdf_hits: Vec<Option<SdfHit>>,
+    gl: GBuf,
     lit: Vec<V3>,
     hist: Vec<V3>,
     hist_next: Vec<V3>,
@@ -182,6 +184,8 @@ impl Renderer {
             pixel_aspect,
             g: GBuf::default(),
             aogi: Vec::new(),
+            sdf_hits: Vec::new(),
+            gl: GBuf::default(),
             lit: Vec::new(),
             hist: Vec::new(),
             hist_next: Vec::new(),
@@ -216,6 +220,7 @@ impl Renderer {
             mat: vec![BG; n],
         };
         self.aogi = vec![(1.0, V3::ZERO); n];
+        self.sdf_hits = vec![None; n];
         self.lit = vec![V3::ZERO; n];
         self.hist = vec![V3::ZERO; n];
         self.hist_next = vec![V3::ZERO; n];
@@ -261,7 +266,24 @@ impl Renderer {
 
         // 2. raster
         let t0 = Instant::now();
-        raster_gbuf(&mut self.g, w, h, scene, &fe, &vp, jitter);
+        raster_gbuf(&mut self.g, w, h, scene, &fe, &vp, jitter, false);
+        let has_glass = scene.materials.iter().any(|m| m.transmission > 0.0);
+        if has_glass {
+            if self.gl.depth.len() != w * h {
+                self.gl = GBuf {
+                    depth: vec![0.0; w * h],
+                    pos: vec![V3::ZERO; w * h],
+                    nrm: vec![V3::ZERO; w * h],
+                    opos: vec![V3::ZERO; w * h],
+                    mat: vec![BG; w * h],
+                };
+            }
+            raster_gbuf(&mut self.gl, w, h, scene, &fe, &vp, jitter, true);
+        }
+        if !fe.sdfs.is_empty() {
+            let aspect = w as f32 / (h as f32 * self.pixel_aspect);
+            march_sdfs(&mut self.g, &mut self.sdf_hits, w, h, scene, &fe, aspect, jitter);
+        }
         self.times.raster = ms(t0);
 
         // 3. AO + GI
@@ -292,6 +314,17 @@ impl Renderer {
             par_rows(&mut self.lit, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
                     *o = shade(scene, fe, shadows, g, aogi, y * w + x, frame);
+                }
+            });
+        }
+        if has_glass {
+            let (g, gl, fe) = (&self.g, &self.gl, &fe);
+            par_rows(&mut self.lit, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    let i = y * w + x;
+                    if gl.mat[i] != BG && gl.depth[i] < g.depth[i] {
+                        *o = glass(scene, fe, gl, i, *o);
+                    }
                 }
             });
         }
@@ -411,14 +444,24 @@ fn ms(t: Instant) -> f32 {
 
 // ---------- passes ----------
 
-fn raster_gbuf(g: &mut GBuf, w: usize, h: usize, scene: &Scene, fe: &FrameEval, vp: &Mat4, jit: (f32, f32)) {
+#[allow(clippy::too_many_arguments)]
+fn raster_gbuf(
+    g: &mut GBuf,
+    w: usize,
+    h: usize,
+    scene: &Scene,
+    fe: &FrameEval,
+    vp: &Mat4,
+    jit: (f32, f32),
+    glass: bool,
+) {
     g.depth.fill(f32::INFINITY);
     g.mat.fill(BG);
     let near = scene.camera.near;
     let mut poly = Vec::with_capacity(4);
     let (mut wp, mut wn) = (Vec::new(), Vec::new());
     for (ni, node) in scene.nodes.iter().enumerate() {
-        if !node.visible {
+        if !node.visible || (scene.materials[node.material].transmission > 0.0) != glass {
             continue;
         }
         let geo = &scene.geos[node.geo];
@@ -742,7 +785,8 @@ fn shade(
             LightKind::Softbox => {
                 let ld = (l.pos - p).norm();
                 let nl = n.dot(ld);
-                let k = sh();
+                let dl = (l.pos - p).len();
+                let k = sh() * (1.0 - (dl / l.range).powi(4)).clamp(0.0, 1.0).powi(2);
                 if nl > 0.0 {
                     col += diff_c * (nl / PI) * l.radiance * k;
                 }
@@ -998,4 +1042,106 @@ pub fn tone(c: V3, cfg: &RenderCfg) -> V3 {
 /// The background colour as it appears on screen.
 pub fn background_display(scene: &Scene) -> V3 {
     tone(scene.env.background * scene.render.exposure, &scene.render)
+}
+
+#[derive(Clone, Copy)]
+struct SdfHit {
+    z: f32,
+    p: V3,
+    n: V3,
+    o: V3,
+    m: u16,
+}
+
+/// Ray-march SDF fields and merge them into the raster G-buffer by depth.
+#[allow(clippy::too_many_arguments)]
+fn march_sdfs(
+    g: &mut GBuf,
+    hits: &mut [Option<SdfHit>],
+    w: usize,
+    h: usize,
+    scene: &Scene,
+    fe: &FrameEval,
+    aspect: f32,
+    jit: (f32, f32),
+) {
+    let fwd = (fe.target - fe.eye).norm();
+    let mut right = fwd.cross(scene.camera.up);
+    if right.len() < 1e-6 {
+        right = fwd.cross(v3(1.0, 0.0, 0.0));
+    }
+    let right = right.norm();
+    let up = right.cross(fwd);
+    let th = (scene.camera.fov.to_radians() * 0.5).tan();
+    let eye = fe.eye;
+    let depth = &g.depth;
+    par_rows(hits, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = None;
+            let nx = ((x as f32 + 0.5 - jit.0) / w as f32) * 2.0 - 1.0;
+            let ny = 1.0 - ((y as f32 + 0.5 - jit.1) / h as f32) * 2.0;
+            let rd = (fwd + right * (nx * th * aspect) + up * (ny * th)).norm();
+            let cos_f = rd.dot(fwd);
+            let zbuf = depth[y * w + x];
+            let mut best: Option<SdfHit> = None;
+            for f in &fe.sdfs {
+                let Some((t0, t1)) = f.bounds_hit(eye, rd) else { continue };
+                let mut t = t0;
+                for _ in 0..64 {
+                    let p = eye + rd * t;
+                    let d = f.dist(p);
+                    if d < 0.0008 * t.max(1.0) {
+                        let z = t * cos_f;
+                        if z < zbuf && best.is_none_or(|b| z < b.z) {
+                            best = Some(SdfHit { z, p, n: f.normal(p), o: p - f.origin, m: f.material as u16 });
+                        }
+                        break;
+                    }
+                    t += d * 0.9;
+                    if t > t1 {
+                        break;
+                    }
+                }
+            }
+            *o = best;
+        }
+    });
+    for (i, hit) in hits.iter().enumerate() {
+        if let Some(hh) = hit {
+            g.depth[i] = hh.z;
+            g.pos[i] = hh.p;
+            g.nrm[i] = hh.n;
+            g.opos[i] = hh.o;
+            g.mat[i] = hh.m;
+        }
+    }
+}
+
+/// Thin glass over an already-lit pixel: tinted transmission + Fresnel reflection of sky and lights.
+fn glass(scene: &Scene, fe: &FrameEval, gl: &GBuf, i: usize, behind: V3) -> V3 {
+    let m = &scene.materials[gl.mat[i] as usize];
+    let p = gl.pos[i];
+    let v = (fe.eye - p).norm();
+    let mut n = gl.nrm[i];
+    if n.dot(v) < 0.0 {
+        n = -n;
+    }
+    let nv = n.dot(v).clamp(0.0, 1.0);
+    let f = 0.04 + 0.96 * (1.0 - nv).powi(5);
+    let refl = (-v).reflect(n);
+    let rough = m.roughness.max(0.03);
+    let mut spec = scene.env.sky(refl) * f;
+    for l in &fe.lights {
+        let (ldir, rad) = match l.kind {
+            LightKind::Directional => (-l.dir, l.radiance),
+            LightKind::Softbox => ((l.pos - p).norm(), l.radiance),
+            LightKind::Point | LightKind::Spot => {
+                let d = l.pos - p;
+                let d2 = d.dot(d);
+                (d.norm(), l.radiance / (d2 + l.soft * l.soft + 1e-4))
+            }
+        };
+        spec += ggx(n, v, ldir, rough, V3::splat(0.04)) * rad;
+    }
+    behind * (m.base * (m.transmission * (1.0 - f))) + spec + m.emissive * fe.strength[gl.mat[i] as usize]
 }

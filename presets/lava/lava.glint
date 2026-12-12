@@ -1,0 +1,116 @@
+# Lava: a lamp of glowing wax, blobs rising and merging. Metaballs are ray-marched SDFs.
+
+[preset]
+name        = "lava"
+author      = "glint"
+description = "Lava lamp. Smooth-union metaballs, warm under-light, cool rim."
+version     = 1
+
+[render]
+mode            = half
+fps             = 30
+scale           = auto
+exposure        = 1.0
+tonemap         = agx
+bloom           = 0.45
+bloom_threshold = 1.2
+ao              = 0.9
+ao_radius       = 0.35
+gi              = 1.0
+contrast        = 1.1
+saturation      = 1.1
+vignette        = 0.45
+
+[environment]
+background  = #0c0712
+sky_top     = #2a1838
+sky_horizon = #120a1a
+ground      = #050306
+ambient     = 0.18
+
+[camera]
+fov      = 34
+eye      = 0 0.3 6.6
+eye.anim = sine(0.03, 0.6 0.15 0)
+target   = 0 0 0
+
+[material wax]
+base              = #ff5a1f
+roughness         = 0.28
+emissive          = #ff3a0c
+emissive_strength = 0.22
+emissive_strength.anim = pulse(0.07, 0.2)
+
+[material metal]
+base      = #3a3540
+metallic  = 0.85
+roughness = 0.3
+
+[sdf blobs]
+shape    = metaballs(7, 0.17, 0.035)
+bounds   = 0.28 1.0 0.28
+smooth   = 0.28
+material = wax
+pools    = on
+
+[mesh base]
+geometry = lathe([0.0 -1.75, 0.55 -1.75, 0.5 -1.55, 0.36 -1.3, 0.3 -1.22], 48)
+material = metal
+
+[mesh cap]
+geometry = lathe([0.3 1.25, 0.27 1.45, 0.12 1.58, 0.0 1.6], 48)
+material = metal
+
+[light heat]
+type      = point
+position  = 0 -1.35 0.1
+color     = #ff8a3c
+intensity = 2.0
+range     = 5
+
+[light key]
+type      = softbox
+position  = -2.2 1.4 2.4
+target    = 0 0 0
+size      = 0.6 2.4
+color     = #ffe6d6
+intensity = 2.6
+range     = 5.4
+
+[light rim]
+type      = directional
+direction = 0.4 -0.3 1
+color     = #7f9cff
+intensity = 1.4
+
+[light top]
+type      = directional
+direction = -0.2 -1 -0.4
+color     = #ffd9c4
+intensity = 0.35
+shadow    = on
+
+[material room]
+base      = #3a3442
+roughness = 0.9
+
+[mesh floor]
+geometry = plane(12, 12)
+material = room
+position = 0 -1.75 0
+
+[mesh wall]
+geometry = plane(12, 8)
+material = room
+position = 0 0 -1.6
+rotation = 90 0 0
+
+[material glass]
+base         = #eef3ff
+roughness    = 0.04
+transmission = 0.9
+
+[mesh shell]
+geometry    = lathe([0.3 -1.22, 0.4 -1.0, 0.5 -0.6, 0.56 -0.2, 0.57 0.1, 0.55 0.4, 0.48 0.8, 0.38 1.1, 0.3 1.25], 64)
+material    = glass
+cast_shadow = off

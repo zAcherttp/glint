@@ -138,6 +138,8 @@ pub struct Material {
     pub emissive: V3,
     pub strength: Track,
     pub pattern: Pattern,
+    /// 0 = opaque; > 0 = thin glass passing this fraction of the light behind it (tinted by `base`)
+    pub transmission: f32,
 }
 
 impl Material {
@@ -150,6 +152,7 @@ impl Material {
             emissive: V3::ZERO,
             strength: Track::fixed(V3::ONE),
             pattern: Pattern::None,
+            transmission: 0.0,
         }
     }
 }
@@ -313,6 +316,7 @@ pub struct Scene {
     pub nodes: Vec<Node>,
     pub lights: Vec<Light>,
     pub particles: Vec<ParticleCfg>,
+    pub sdfs: Vec<Sdf>,
     pub warnings: Vec<String>,
 }
 
@@ -431,6 +435,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
     let mut node_ix: HashMap<String, usize> = HashMap::new();
     let mut lights = Vec::new();
     let mut particles = Vec::new();
+    let mut sdfs = Vec::new();
 
     for (si, s) in doc.sections.iter().enumerate() {
         let seed = si as u32 * 7919 + 13;
@@ -444,6 +449,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     emissive: s.c("emissive", V3::ZERO),
                     strength: track1(s, "emissive_strength", 1.0, seed, &mut warn),
                     pattern: s.get("pattern").map(|p| parse_pattern(p, &mut warn)).unwrap_or(Pattern::None),
+                    transmission: s.f("transmission", 0.0).clamp(0.0, 1.0),
                 };
                 mat_ix.insert(s.name.clone(), materials.len());
                 materials.push(m);
@@ -537,6 +543,38 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     c1: s.c("color_end", V3::ZERO),
                 });
             }
+            "sdf" => {
+                let material = match s.get("material").and_then(Val::word) {
+                    Some(n) => mat_ix.get(n).copied().unwrap_or_else(|| {
+                        warn.push(format!("[sdf {}] unknown material `{n}`", s.name));
+                        0
+                    }),
+                    None => 0,
+                };
+                let (count, radius, speed) = match s.get("shape") {
+                    Some(Val::Call(n, a)) if n == "metaballs" => (
+                        a.first().and_then(Val::num).unwrap_or(6.0) as usize,
+                        a.get(1).and_then(Val::num).unwrap_or(0.2),
+                        a.get(2).and_then(Val::num).unwrap_or(0.05),
+                    ),
+                    _ => {
+                        warn.push(format!("[sdf {}] shape must be metaballs(count, radius, speed)", s.name));
+                        (6, 0.2, 0.05)
+                    }
+                };
+                sdfs.push(Sdf {
+                    name: s.name.clone(),
+                    material,
+                    pos: track(s, "position", V3::ZERO, seed, &mut warn),
+                    count: count.clamp(1, 32),
+                    radius,
+                    speed,
+                    bounds: s.v("bounds", v3(0.4, 1.0, 0.4)),
+                    smooth: s.f("smooth", 0.15).max(0.001),
+                    pools: s.b("pools", true),
+                    seed,
+                });
+            }
             "preset" | "render" | "environment" | "camera" => {}
             other => warn.push(format!("line {}: unknown section [{other}]", s.line)),
         }
@@ -553,6 +591,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         nodes,
         lights,
         particles,
+        sdfs,
         warnings: warn,
     }
 }
@@ -582,6 +621,7 @@ pub struct FrameEval {
     pub lights: Vec<LightF>,
     pub eye: V3,
     pub target: V3,
+    pub sdfs: Vec<SdfF>,
 }
 
 impl Scene {
@@ -655,7 +695,31 @@ impl Scene {
                 cos_cone: -1.0,
             });
         }
-        FrameEval { world, strength, lights, eye, target }
+        let sdfs: Vec<SdfF> = self.sdfs.iter().map(|s| s.eval(t)).collect();
+        // emissive SDF fields light their surroundings too: one soft proxy per ball
+        for f in &sdfs {
+            let m = &self.materials[f.material];
+            if m.emissive.max_c() <= 0.0 {
+                continue;
+            }
+            let e = m.emissive * strength[f.material];
+            for (c, r) in &f.balls {
+                lights.push(LightF {
+                    kind: LightKind::Point,
+                    pos: *c,
+                    dir: V3::ZERO,
+                    radiance: e * (4.0 * PI * r * r * 0.25),
+                    range: 50.0,
+                    soft: *r,
+                    right: V3::ZERO,
+                    up: V3::ZERO,
+                    half: (0.0, 0.0),
+                    shadow: false,
+                    cos_cone: -1.0,
+                });
+            }
+        }
+        FrameEval { world, strength, lights, eye, target, sdfs }
     }
 }
 
@@ -756,5 +820,109 @@ impl Scene {
     pub fn add_light(&mut self, l: Light) -> usize {
         self.lights.push(l);
         self.lights.len() - 1
+    }
+}
+
+// ---------- SDF fields (ray-marched into the G-buffer) ----------
+
+/// Animated metaball field: lava-lamp style blobs rising and sinking inside `bounds` (half extents).
+#[derive(Clone, Debug)]
+pub struct Sdf {
+    pub name: String,
+    pub material: usize,
+    pub pos: Track,
+    pub count: usize,
+    pub radius: f32,
+    pub speed: f32,
+    pub bounds: V3,
+    pub smooth: f32,
+    /// pooled wax at the top and bottom
+    pub pools: bool,
+    pub seed: u32,
+}
+
+/// Per-frame evaluated field.
+#[derive(Clone, Debug)]
+pub struct SdfF {
+    pub balls: Vec<(V3, f32)>,
+    pub smooth: f32,
+    pub material: usize,
+    pub origin: V3,
+    pub lo: V3,
+    pub hi: V3,
+}
+
+impl Sdf {
+    pub fn eval(&self, t: f32) -> SdfF {
+        use crate::math::{hash2, u01};
+        let o = self.pos.at(t, V3::ZERO);
+        let b = self.bounds;
+        let mut balls = Vec::with_capacity(self.count + 2);
+        for i in 0..self.count as u32 {
+            let r = |k: u32| u01(hash2(self.seed.wrapping_add(i), k));
+            let ph = r(1) * 2.0 * PI;
+            let f = self.speed * (0.6 + 0.8 * r(2));
+            let w = 2.0 * PI * f * t;
+            // slow vertical cycle (heat up, rise, cool, sink) with gentle sideways sway
+            let y = b.y * 0.85 * (w + ph).sin();
+            let x = b.x * 0.55 * (w * 0.7 + ph * 1.3).sin();
+            let z = b.z * 0.55 * (w * 0.5 + ph * 2.1).cos();
+            let rad = self.radius * (0.6 + 0.8 * r(3));
+            balls.push((o + v3(x, y, z), rad));
+        }
+        if self.pools {
+            let pr = self.radius * 2.2;
+            balls.push((o + v3(0.0, -b.y - pr * 0.55, 0.0), pr));
+            balls.push((o + v3(0.0, b.y + pr * 0.55, 0.0), pr * 0.8));
+        }
+        let (mut lo, mut hi) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
+        for (c, r) in &balls {
+            let e = V3::splat(*r + self.smooth);
+            lo = lo.min(*c - e);
+            hi = hi.max(*c + e);
+        }
+        SdfF { balls, smooth: self.smooth, material: self.material, origin: o, lo, hi }
+    }
+}
+
+impl SdfF {
+    #[inline]
+    pub fn dist(&self, p: V3) -> f32 {
+        let k = self.smooth;
+        let mut d = f32::MAX;
+        for (c, r) in &self.balls {
+            let b = (p - *c).len() - r;
+            if d == f32::MAX {
+                d = b;
+            } else {
+                let h = (k - (d - b).abs()).max(0.0) / k;
+                d = d.min(b) - h * h * k * 0.25;
+            }
+        }
+        d
+    }
+
+    pub fn normal(&self, p: V3) -> V3 {
+        let e = 0.0015;
+        let k1 = v3(1.0, -1.0, -1.0);
+        let k2 = v3(-1.0, -1.0, 1.0);
+        let k3 = v3(-1.0, 1.0, -1.0);
+        let k4 = v3(1.0, 1.0, 1.0);
+        (k1 * self.dist(p + k1 * e)
+            + k2 * self.dist(p + k2 * e)
+            + k3 * self.dist(p + k3 * e)
+            + k4 * self.dist(p + k4 * e))
+        .norm()
+    }
+
+    /// Ray vs bounding box, returns (t0, t1).
+    pub fn bounds_hit(&self, ro: V3, rd: V3) -> Option<(f32, f32)> {
+        let inv = v3(1.0 / rd.x, 1.0 / rd.y, 1.0 / rd.z);
+        let a = (self.lo - ro) * inv;
+        let b = (self.hi - ro) * inv;
+        let (n, f) = (a.min(b), a.max(b));
+        let t0 = n.x.max(n.y).max(n.z).max(0.0);
+        let t1 = f.x.min(f.y).min(f.z);
+        (t1 > t0).then_some((t0, t1))
     }
 }
