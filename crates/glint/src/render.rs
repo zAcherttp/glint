@@ -149,6 +149,8 @@ struct CV {
     n: V3,
     op: V3,
     uv: [f32; 2],
+    /// world position at the previous frame
+    pp: V3,
 }
 
 fn lerp_cv(a: &CV, b: &CV, t: f32) -> CV {
@@ -157,7 +159,7 @@ fn lerp_cv(a: &CV, b: &CV, t: f32) -> CV {
         c[i] = a.c[i] + (b.c[i] - a.c[i]) * t;
     }
     let uv = [a.uv[0] + (b.uv[0] - a.uv[0]) * t, a.uv[1] + (b.uv[1] - a.uv[1]) * t];
-    CV { c, wp: a.wp.lerp(b.wp, t), n: a.n.lerp(b.n, t), op: a.op.lerp(b.op, t), uv }
+    CV { c, wp: a.wp.lerp(b.wp, t), n: a.n.lerp(b.n, t), op: a.op.lerp(b.op, t), uv, pp: a.pp.lerp(b.pp, t) }
 }
 
 /// Sutherland-Hodgman against w >= near.
@@ -187,6 +189,9 @@ pub struct GBuf {
     /// texture coordinates (meshes with UVs; 0 elsewhere)
     pub uv: Vec<[f32; 2]>,
     pub mat: Vec<u16>,
+    /// world position of the same surface point one frame earlier (moving meshes); motion vectors and
+    /// TAA reprojection come from it
+    pub prev: Vec<V3>,
 }
 
 struct ShadowMap {
@@ -235,6 +240,8 @@ pub struct Renderer {
     hist_valid: bool,
     hdr: Vec<V3>,
     pub out: Vec<V3>,
+    /// screen-space motion per pixel since the previous frame
+    vel: Vec<(f32, f32)>,
     prev_vp: Mat4,
     frame: u32,
     particles: Vec<Particle>,
@@ -266,6 +273,7 @@ impl Renderer {
             hist_valid: false,
             hdr: Vec::new(),
             out: Vec::new(),
+            vel: Vec::new(),
             prev_vp: Mat4::IDENTITY,
             frame: 0,
             particles: Vec::new(),
@@ -294,7 +302,9 @@ impl Renderer {
             opos: vec![V3::ZERO; n],
             uv: vec![[0.0; 2]; n],
             mat: vec![BG; n],
+            prev: vec![V3::ZERO; n],
         };
+        self.vel = vec![(0.0, 0.0); n];
         self.aogi = vec![(1.0, V3::ZERO); n];
         self.refl = vec![(V3::ZERO, 0.0); n];
         self.sdf_hits = vec![None; n];
@@ -356,7 +366,9 @@ impl Renderer {
 
         // 2. raster
         let t0 = Instant::now();
-        raster_gbuf(&mut self.g, w, h, scene, &fe, &vp, jitter, false);
+        // node transforms one frame back, for motion vectors
+        let prev_world = if dt > 0.0 { scene.eval(t - dt).world } else { fe.world.clone() };
+        raster_gbuf(&mut self.g, w, h, scene, &fe, &prev_world, &vp, jitter, false);
         let has_glass = scene.materials.iter().any(|m| m.transmission > 0.0);
         if has_glass {
             if self.gl.depth.len() != w * h {
@@ -367,13 +379,33 @@ impl Renderer {
                     opos: vec![V3::ZERO; w * h],
                     uv: vec![[0.0; 2]; w * h],
                     mat: vec![BG; w * h],
+                    prev: vec![V3::ZERO; w * h],
                 };
             }
-            raster_gbuf(&mut self.gl, w, h, scene, &fe, &vp, jitter, true);
+            raster_gbuf(&mut self.gl, w, h, scene, &fe, &prev_world, &vp, jitter, true);
         }
         if !fe.sdfs.is_empty() {
             let aspect = w as f32 / (h as f32 * self.pixel_aspect);
             march_sdfs(&mut self.g, &mut self.sdf_hits, w, h, scene, &fe, aspect, jitter);
+        }
+        // screen-space motion (pixels since last frame): camera and mesh motion together
+        if self.hist_valid {
+            let (g, pvp) = (&self.g, self.prev_vp);
+            par_rows(&mut self.vel, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    let i = y * w + x;
+                    *o = if g.mat[i] == BG {
+                        (0.0, 0.0)
+                    } else {
+                        match (to_screen(&vp, g.pos[i], w, h), to_screen(&pvp, g.prev[i], w, h)) {
+                            (Some(a), Some(b)) => (a.0 - b.0, a.1 - b.1),
+                            _ => (0.0, 0.0),
+                        }
+                    };
+                }
+            });
+        } else {
+            self.vel.iter_mut().for_each(|v| *v = (0.0, 0.0));
         }
         self.times.raster = ms(t0);
 
@@ -526,6 +558,10 @@ impl Renderer {
         self.hdr.copy_from_slice(&self.hist);
         self.step_particles(scene, &fe, t, dt);
         self.draw_particles(scene, &vp);
+        if cfg.motion_blur > 0.0 && self.hist_valid {
+            motion_blur(&self.hdr, &mut self.hist_next, &self.vel, &self.g.depth, w, h, cfg.motion_blur, self.frame);
+            std::mem::swap(&mut self.hdr, &mut self.hist_next);
+        }
         if scene.camera.aperture > 0.0 {
             let focus = scene.camera.focus.unwrap_or_else(|| (fe.target - fe.eye).len()).max(0.01);
             let radius = scene.camera.aperture * h as f32 / 100.0;
@@ -653,6 +689,7 @@ fn raster_gbuf(
     h: usize,
     scene: &Scene,
     fe: &FrameEval,
+    prev_world: &[Mat4],
     vp: &Mat4,
     jit: (f32, f32),
     glass: bool,
@@ -661,7 +698,7 @@ fn raster_gbuf(
     g.mat.fill(BG);
     let near = scene.camera.near;
     let mut poly = Vec::with_capacity(4);
-    let (mut wp, mut wn) = (Vec::new(), Vec::new());
+    let (mut wp, mut wn, mut wpp) = (Vec::new(), Vec::new(), Vec::new());
     for (ni, node) in scene.nodes.iter().enumerate() {
         if !node.visible || (scene.materials[node.material].transmission > 0.0) != glass {
             continue;
@@ -671,12 +708,15 @@ fn raster_gbuf(
         wp.clear();
         wn.clear();
         wp.extend(geo.pos.iter().map(|p| m.point(*p)));
+        wpp.clear();
+        let mp = prev_world.get(ni).unwrap_or(m);
+        wpp.extend(geo.pos.iter().map(|p| mp.point(*p)));
         wn.extend(geo.nrm.iter().map(|n| m.normal(*n)));
         let parts = !node.part_mats.is_empty() && geo.part.len() == geo.tri.len();
         for (ti, t) in geo.tri.iter().enumerate() {
             let mat = if parts { node.part_mats[geo.part[ti] as usize] } else { node.material } as u16;
             let uv = |k: usize| geo.uv.get(k).copied().unwrap_or([0.0; 2]);
-            let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k], uv: uv(k) };
+            let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k], uv: uv(k), pp: wpp[k] };
             let tri = [mk(t[0] as usize), mk(t[1] as usize), mk(t[2] as usize)];
             let bump = scene.materials[mat as usize].maps.normal.as_deref().and_then(|tex| {
                 let (tan, up) = uv_frame(&tri)?;
@@ -703,6 +743,7 @@ fn raster_gbuf(
                     if z < g.depth[i] {
                         g.depth[i] = z;
                         g.pos[i] = a.wp * bc[0] + b.wp * bc[1] + c.wp * bc[2];
+                        g.prev[i] = a.pp * bc[0] + b.pp * bc[1] + c.pp * bc[2];
                         let n = (a.n * bc[0] + b.n * bc[1] + c.n * bc[2]).norm();
                         g.opos[i] = a.op * bc[0] + b.op * bc[1] + c.op * bc[2];
                         let uv = [
@@ -1368,7 +1409,7 @@ fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usi
     let (px, py) = if g.mat[i] == BG {
         (x as f32 + 0.5, y as f32 + 0.5)
     } else {
-        match to_screen(pvp, g.pos[i], w, h) {
+        match to_screen(pvp, g.prev[i], w, h) {
             Some((sx, sy, _)) => (sx, sy),
             None => return cur,
         }
@@ -1610,6 +1651,7 @@ fn march_sdfs(
         if let Some(hh) = hit {
             g.depth[i] = hh.z;
             g.pos[i] = hh.p;
+            g.prev[i] = hh.p;
             g.nrm[i] = hh.n;
             g.opos[i] = hh.o;
             g.uv[i] = [0.0; 2];
@@ -1845,4 +1887,99 @@ fn caustic(u: f32, v: f32, t: f32) -> f32 {
     c /= 4.0;
     let c = (1.17 - c.powf(1.4)).max(0.0);
     c.powi(8).min(2.0)
+}
+
+/// Motion blur as a gather along each pixel's neighbourhood-max velocity (McGuire et al. 2012, "A
+/// reconstruction filter for plausible motion blur"): tiles of 8x8 keep their largest motion, each pixel
+/// takes the largest of its 3x3 tiles, then samples along it. A sample counts if it is in front and its own
+/// motion reaches this pixel, if it is behind and this pixel's motion reaches it, or if both are blurred
+/// across each other; so moving edges smear over a sharp background and a static background stays sharp.
+#[allow(clippy::too_many_arguments)]
+fn motion_blur(
+    src: &[V3],
+    dst: &mut [V3],
+    vel: &[(f32, f32)],
+    depth: &[f32],
+    w: usize,
+    h: usize,
+    shutter: f32,
+    frame: u32,
+) {
+    const TILE: usize = 8;
+    const N: usize = 12;
+    let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let len2 = |v: (f32, f32)| v.0 * v.0 + v.1 * v.1;
+    let mut tmax = vec![(0.0f32, 0.0f32); tw * th];
+    for ty in 0..th {
+        for tx in 0..tw {
+            let mut best = (0.0, 0.0);
+            for y in ty * TILE..((ty + 1) * TILE).min(h) {
+                for x in tx * TILE..((tx + 1) * TILE).min(w) {
+                    let v = vel[y * w + x];
+                    if len2(v) > len2(best) {
+                        best = v;
+                    }
+                }
+            }
+            tmax[ty * tw + tx] = (best.0 * shutter, best.1 * shutter);
+        }
+    }
+    let mut nmax = vec![(0.0f32, 0.0f32); tw * th];
+    for ty in 0..th {
+        for tx in 0..tw {
+            let mut best = (0.0, 0.0);
+            for yy in ty.saturating_sub(1)..(ty + 2).min(th) {
+                for xx in tx.saturating_sub(1)..(tx + 2).min(tw) {
+                    if len2(tmax[yy * tw + xx]) > len2(best) {
+                        best = tmax[yy * tw + xx];
+                    }
+                }
+            }
+            nmax[ty * tw + tx] = best;
+        }
+    }
+    // a sample is in front of another when nearer by more than a small relative margin
+    let front = |za: f32, zb: f32| -> f32 {
+        if !za.is_finite() {
+            return 0.0;
+        }
+        if !zb.is_finite() {
+            return 1.0;
+        }
+        (1.0 - (za - zb) / (0.02 * zb + 0.01)).clamp(0.0, 1.0)
+    };
+    let cone = |d: f32, v: f32| (1.0 - d / v.max(1e-3)).clamp(0.0, 1.0);
+    let cyl = |d: f32, v: f32| 1.0 - smoothstep(0.95 * v, 1.05 * v + 1e-3, d);
+    par_rows(dst, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let vn = nmax[(y / TILE) * tw + x / TILE];
+            let ln = len2(vn).sqrt();
+            if ln < 0.5 {
+                *o = src[i];
+                continue;
+            }
+            let zc = depth[i];
+            let vc = len2(vel[i]).sqrt() * shutter;
+            let wc = 1.0 / vc.max(1.0);
+            let (mut sum, mut wsum) = (src[i] * wc, wc);
+            // per-pixel jitter of the sample positions, so banding becomes fine noise
+            let j = (hash2(x as u32 ^ frame.wrapping_mul(7), y as u32) & 1023) as f32 / 1024.0 - 0.5;
+            for k in 0..N {
+                let t = ((k as f32 + 0.5 + j) / N as f32 - 0.5).clamp(-0.5, 0.5);
+                let (sx, sy) = (x as f32 + vn.0 * t, y as f32 + vn.1 * t);
+                if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+                    continue;
+                }
+                let s = sy as usize * w + sx as usize;
+                let d = ln * t.abs();
+                let vs = len2(vel[s]).sqrt() * shutter;
+                let zs = depth[s];
+                let a = front(zs, zc) * cone(d, vs) + front(zc, zs) * cone(d, vc) + cyl(d, vs) * cyl(d, vc) * 2.0;
+                sum += src[s] * a;
+                wsum += a;
+            }
+            *o = sum / wsum;
+        }
+    });
 }

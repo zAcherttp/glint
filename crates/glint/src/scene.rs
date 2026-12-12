@@ -434,6 +434,8 @@ pub struct RenderCfg {
     pub shape_edges: f32,
     /// shape mode: a cell whose circles differ by less than this fraction of the brightest uses `ramp`
     pub shape_flat: f32,
+    /// motion blur: shutter as a fraction of the frame interval (0 = off, 0.5 = a 180-degree shutter)
+    pub motion_blur: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -620,6 +622,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         shape_contrast: r.f("shape_contrast", 2.0).clamp(1.0, 8.0),
         shape_edges: r.f("shape_edges", 2.0).clamp(1.0, 8.0),
         shape_flat: r.f("shape_flat", 0.25).clamp(0.0, 1.0),
+        motion_blur: r.f("motion_blur", 0.0).clamp(0.0, 2.0),
     };
 
     let bg = e.c("background", V3::splat(0.003));

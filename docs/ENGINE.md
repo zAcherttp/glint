@@ -37,8 +37,9 @@ Isolate all OS-touching code in one module (`platform`) so the rest is pure math
 ## 3. Frame pipeline
 
 ```
-update -> shadows (cached) -> raster (G-buffer) -> SDF march -> glass raster -> AO + GI -> SSR
-  -> lighting -> sky -> glass composite -> volume (half res) -> TAA -> particles -> DOF -> bloom -> grade
+update -> shadows (cached) -> raster (G-buffer + last-frame positions) -> SDF march -> glass raster
+  -> motion vectors -> AO + GI -> SSR -> lighting -> sky -> glass composite -> volume (half res) -> TAA
+  -> particles -> motion blur -> DOF -> bloom -> grade
   -> glyph -> present
 ```
 
@@ -103,7 +104,9 @@ maps: TAA averages the shimmer of distant texels.
 - Clamp per-sample luminance to kill fireflies.
 
 ### 3.7 Temporal anti-aliasing / accumulation
-- Reproject with depth + previous view-projection.
+- Reproject each pixel's **last-frame world position** (the mesh evaluated one frame back, carried through the
+  rasteriser like any attribute) with the previous view-projection, so moving meshes reproject onto themselves
+  instead of smearing; static geometry and SDFs use their current position.
 - Variance clip in YCoCg: history is clipped toward the centre of a mean +- 1.25 sigma box (inside the 3x3
   min/max), which keeps hue and stops ghosting.
 - Blend factor 0.1, rising to 0.35 where the history had to move. Resets on resize.
@@ -135,6 +138,9 @@ It recovers the seating and crevice shadows a 512² map loses over a large scene
   half resolution (one pixel of each 2x2 block, rotating per frame) and upsampled with depth-aware bilinear weights.
 
 ### 3.9 Post
+- Motion blur (optional, `motion_blur` = shutter as a fraction of the frame): screen-space motion vectors
+  (camera + mesh motion) feed McGuire et al.'s reconstruction filter: 8x8 tile max velocity, 3x3 neighbourhood
+  max, 12 jittered taps along it, weighted by depth order and whether each tap's own blur reaches the pixel.
 - Depth of field (optional): gather over a golden-angle disk sized by each pixel's circle of confusion;
   nearer taps only count where their own blur reaches the pixel.
 - Bloom: threshold, 3-level downsample/upsample chain (tiny at this resolution).
