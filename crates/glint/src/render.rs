@@ -1908,12 +1908,19 @@ fn march_sdfs(
             let cos_f = rd.dot(fwd);
             let zbuf = depth[y * w + x];
             let mut best: Option<SdfHit> = None;
+            let mut keep = [0u8; 64];
             for f in &fe.sdfs {
                 let Some((t0, t1)) = f.bounds_hit(eye, rd) else { continue };
+                // march only the balls near this ray; none near = nothing to hit
+                let near = f.near_ray(eye, rd, &mut keep);
+                if near == Some(0) {
+                    continue;
+                }
+                let keep = &keep[..near.unwrap_or(0)];
                 let mut t = t0;
                 for _ in 0..64 {
                     let p = eye + rd * t;
-                    let d = f.dist(p);
+                    let d = if near.is_some() { f.dist_in(p, keep) } else { f.dist(p) };
                     if d < 0.0008 * t.max(1.0) {
                         let z = t * cos_f;
                         if z < zbuf && best.is_none_or(|b| z < b.z) {

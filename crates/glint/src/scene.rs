@@ -1164,18 +1164,48 @@ impl Sdf {
 impl SdfF {
     #[inline]
     pub fn dist(&self, p: V3) -> f32 {
+        self.dist_of(p, self.balls.iter())
+    }
+
+    /// Distance from the balls `keep` only (indices into `balls`), see [`SdfF::near_ray`].
+    pub fn dist_in(&self, p: V3, keep: &[u8]) -> f32 {
+        self.dist_of(p, keep.iter().map(|&i| &self.balls[i as usize]))
+    }
+
+    #[inline]
+    fn dist_of<'a>(&self, p: V3, balls: impl Iterator<Item = &'a (V3, f32)>) -> f32 {
         let k = self.smooth;
+        let inv_k = 1.0 / k;
         let mut d = f32::MAX;
-        for (c, r) in &self.balls {
+        for (c, r) in balls {
             let b = (p - *c).len() - r;
             if d == f32::MAX {
                 d = b;
             } else {
-                let h = (k - (d - b).abs()).max(0.0) / k;
+                let h = (k - (d - b).abs()).max(0.0) * inv_k;
                 d = d.min(b) - h * h * k * 0.25;
             }
         }
         d
+    }
+
+    /// Indices of the balls that can shape the surface along the ray `ro + rd t` (unit `rd`): those within
+    /// r + 1.5k of the line. A farther ball is more than k away from every point of the ray, where the smooth
+    /// union no longer blends it, so dropping it leaves every hit unchanged. Writes into `out`, returns the
+    /// count; `None` when there are more balls than `out` holds (march all of them then).
+    pub fn near_ray(&self, ro: V3, rd: V3, out: &mut [u8]) -> Option<usize> {
+        if self.balls.len() > out.len() {
+            return None;
+        }
+        let mut n = 0;
+        for (i, (c, r)) in self.balls.iter().enumerate() {
+            let reach = r + 1.5 * self.smooth;
+            if (*c - ro).cross(rd).dot((*c - ro).cross(rd)) < reach * reach {
+                out[n] = i as u8;
+                n += 1;
+            }
+        }
+        Some(n)
     }
 
     pub fn normal(&self, p: V3) -> V3 {
