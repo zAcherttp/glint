@@ -40,7 +40,8 @@ Content
 - [x] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
 - [x] GLB / glTF loader (geometry, node transforms)
 - [x] glTF PBR factors as materials
-- [ ] glTF textures (needs PNG inflate)
+- [x] PNG decoder (inflate, all colour types and filters) and the `image` pattern
+- [ ] glTF textures (needs UVs through the rasteriser)
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning

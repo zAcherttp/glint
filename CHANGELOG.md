@@ -11,6 +11,7 @@
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
 - Frame-budget governor halves AO/GI rays before it lowers the resolution.
+- PNG textures: dependency-free inflate + PNG reader, `image("file.png", axis, scale)` pattern.
 - `--set SECTION:KEY=VALUE` overrides any preset key from the command line (kept across hot reloads).
 - `glint all` runs every built-in; several presets cycle every 60 s by default.
 - Idle rate: a still image sends nothing and drops to 2 fps; keys still exit at once.

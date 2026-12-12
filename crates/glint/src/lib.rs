@@ -31,6 +31,7 @@ pub mod gif;
 pub mod glintfile;
 pub mod gltf;
 pub mod glyph;
+pub mod inflate;
 pub mod math;
 pub mod png;
 pub mod pool;

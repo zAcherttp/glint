@@ -119,6 +119,40 @@ fn track1(sec: &Section, key: &str, d: f32, seed: u32, warn: &mut Vec<String>) -
 
 // ---------- scene types ----------
 
+/// A decoded image for the `image` pattern: linear RGB, rows top to bottom.
+#[derive(Clone)]
+pub struct Texture {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<V3>,
+}
+
+impl std::fmt::Debug for Texture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Texture({}x{})", self.w, self.h)
+    }
+}
+
+impl Texture {
+    /// Load a PNG (sRGB) as linear RGB; alpha is dropped.
+    pub fn load(path: &Path) -> Result<Texture, String> {
+        let img = crate::png::read(path)?;
+        let lut: Vec<f32> = (0..256).map(|i| crate::math::srgb_to_linear(i as f32 / 255.0)).collect();
+        let px = img.px.iter().map(|p| v3(lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize])).collect();
+        Ok(Texture { w: img.w, h: img.h, px })
+    }
+    /// Bilinear sample, repeating; one unit of `u` / `v` spans the image once (`v` runs down).
+    pub fn sample(&self, u: f32, v: f32) -> V3 {
+        let (x, y) = (u * self.w as f32 - 0.5, v * self.h as f32 - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let wrap = |i: f32, n: usize| (i as i64).rem_euclid(n as i64) as usize;
+        let (xa, xb, ya, yb) = (wrap(x0, self.w), wrap(x0 + 1.0, self.w), wrap(y0, self.h), wrap(y0 + 1.0, self.h));
+        let at = |x: usize, y: usize| self.px[y * self.w + x];
+        at(xa, ya).lerp(at(xb, ya), fx).lerp(at(xa, yb).lerp(at(xb, yb), fx), fy)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Pattern {
     None,
@@ -164,6 +198,13 @@ pub enum Pattern {
         scale: f32,
         cover: f32,
         color2: V3,
+    },
+    /// a PNG projected along an axis onto the object (`axis` 0-2 = x/y/z), repeating every `scale` units,
+    /// multiplying the base colour
+    Image {
+        tex: std::sync::Arc<Texture>,
+        axis: usize,
+        scale: f32,
     },
     WaveLine {
         axis: usize,
@@ -400,7 +441,7 @@ fn axis_of(v: Option<&Val>) -> usize {
     }
 }
 
-fn parse_pattern(v: &Val, warn: &mut Vec<String>) -> Pattern {
+fn parse_pattern(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Pattern {
     let Val::Call(name, a) = v else { return Pattern::None };
     let n = |i: usize, d: f32| a.get(i).and_then(Val::num).unwrap_or(d);
     let c = |i: usize, d: V3| a.get(i).and_then(Val::color).unwrap_or(d);
@@ -422,6 +463,27 @@ fn parse_pattern(v: &Val, warn: &mut Vec<String>) -> Pattern {
         "spots" => Pattern::Spots { scale: n(0, 0.1), cover: n(1, 0.4), color2: c(2, V3::ONE) },
         "puddles" => Pattern::Puddles { scale: n(0, 0.6), cover: n(1, 0.4) },
         "bricks" => Pattern::Bricks { w: n(0, 0.24), h: n(1, 0.08), mortar: c(2, V3::splat(0.05)) },
+        "image" => match a.first() {
+            Some(Val::Str(file)) => match Texture::load(&dir.join(file)) {
+                Ok(t) => Pattern::Image {
+                    tex: std::sync::Arc::new(t),
+                    axis: match a.get(1).and_then(Val::word) {
+                        Some("x") => 0,
+                        Some("y") => 1,
+                        _ => 2,
+                    },
+                    scale: n(2, 1.0).max(1e-4),
+                },
+                Err(e) => {
+                    warn.push(format!("pattern image: {e}"));
+                    Pattern::None
+                }
+            },
+            _ => {
+                warn.push("pattern image needs a file: image(\"wood.png\", z, 1.0)".into());
+                Pattern::None
+            }
+        },
         "wave_line" => Pattern::WaveLine {
             axis: axis_of(a.first()),
             freq: n(1, 8.0),
@@ -556,7 +618,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     roughness: s.f("roughness", 0.5).clamp(0.02, 1.0),
                     emissive: s.c("emissive", V3::ZERO),
                     strength: track1(s, "emissive_strength", 1.0, seed, &mut warn),
-                    pattern: s.get("pattern").map(|p| parse_pattern(p, &mut warn)).unwrap_or(Pattern::None),
+                    pattern: s.get("pattern").map(|p| parse_pattern(p, dir, &mut warn)).unwrap_or(Pattern::None),
                     transmission: s.f("transmission", 0.0).clamp(0.0, 1.0),
                 };
                 mat_ix.insert(s.name.clone(), materials.len());

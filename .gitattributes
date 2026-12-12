@@ -2,3 +2,5 @@
 *.ppm binary
 *.png binary
 *.gif binary
+# test fixtures are compared byte for byte: no line-ending normalisation
+crates/glint/tests/data/** binary

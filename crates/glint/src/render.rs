@@ -951,6 +951,14 @@ fn surface(m: &Material, op: V3, t: f32) -> Surf {
             s.base = s.base.lerp(*color2, k);
             s.rough *= 1.0 - 0.4 * k;
         }
+        Pattern::Image { tex, axis, scale } => {
+            let (u, v) = match axis {
+                0 => (op.z, op.y),
+                1 => (op.x, op.z),
+                _ => (op.x, op.y),
+            };
+            s.base = s.base * tex.sample(u / scale, -v / scale);
+        }
         Pattern::Bands { axis, scale, color2, turb } => {
             let coord = if *axis == 3 { (op.x * op.x + op.z * op.z).sqrt() } else { comp(*axis) };
             let u = coord / scale + turb * (noise3(op / (scale * 1.7)) - 0.5) * 2.0;

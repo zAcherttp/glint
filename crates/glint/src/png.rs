@@ -1,4 +1,5 @@
-//! Minimal PNG writer (RGB8, zlib "stored" blocks). Enough for snapshots, no dependencies.
+//! Minimal PNG writer (RGB8, zlib "stored" blocks) for snapshots, and a reader for textures
+//! (every colour type, bit depths 1-16, all filters; not interlaced). No dependencies.
 
 use std::io::Write;
 use std::path::Path;
@@ -53,4 +54,157 @@ pub fn write_rgb(path: &Path, w: usize, h: usize, rgb: &[u8]) -> std::io::Result
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);
     std::fs::File::create(path)?.write_all(&out)
+}
+
+/// An 8-bit RGBA image, rows top to bottom.
+pub struct Rgba {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<[u8; 4]>,
+}
+
+fn be32(b: &[u8], at: usize) -> Result<u32, String> {
+    b.get(at..at + 4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]])).ok_or_else(|| "png: truncated".to_string())
+}
+
+/// Decode a PNG file into RGBA8.
+pub fn read(path: &Path) -> Result<Rgba, String> {
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    decode(&data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Decode PNG bytes into RGBA8 (16-bit samples keep their high byte; tRNS alpha is applied).
+pub fn decode(data: &[u8]) -> Result<Rgba, String> {
+    if data.get(..8) != Some(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..]) {
+        return Err("png: not a PNG file".into());
+    }
+    let (mut at, mut ihdr, mut plte, mut trns, mut idat) = (8usize, None, Vec::new(), Vec::new(), Vec::new());
+    while at + 8 <= data.len() {
+        let len = be32(data, at)? as usize;
+        let kind = data.get(at + 4..at + 8).ok_or("png: truncated chunk")?;
+        let body = data.get(at + 8..at + 8 + len).ok_or("png: chunk past end of file")?;
+        match kind {
+            b"IHDR" => ihdr = Some(body.to_vec()),
+            b"PLTE" => plte = body.to_vec(),
+            b"tRNS" => trns = body.to_vec(),
+            b"IDAT" => idat.extend_from_slice(body),
+            b"IEND" => break,
+            _ => {}
+        }
+        at += 12 + len;
+    }
+    let ih = ihdr.ok_or("png: no IHDR")?;
+    if ih.len() < 13 {
+        return Err("png: short IHDR".into());
+    }
+    let (w, h) = (be32(&ih, 0)? as usize, be32(&ih, 4)? as usize);
+    let (depth, ctype, interlace) = (ih[8] as usize, ih[9], ih[12]);
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| n > 1 << 24) {
+        return Err(format!("png: unsupported size {w}x{h} (max 16 Mpx)"));
+    }
+    if interlace != 0 {
+        return Err("png: interlaced images are not supported (re-save without interlacing)".into());
+    }
+    let chans = match ctype {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        c => return Err(format!("png: bad colour type {c}")),
+    };
+    let ok_depth = match ctype {
+        0 => [1, 2, 4, 8, 16].contains(&depth),
+        3 => [1, 2, 4, 8].contains(&depth),
+        _ => [8, 16].contains(&depth),
+    };
+    if !ok_depth {
+        return Err(format!("png: bad bit depth {depth} for colour type {ctype}"));
+    }
+    let bpp_bits = chans * depth;
+    let stride = (w * bpp_bits).div_ceil(8);
+    let bpp = bpp_bits.div_ceil(8); // filter step in bytes
+    let raw = crate::inflate::zlib(&idat, (stride + 1) * h)?;
+    if raw.len() < (stride + 1) * h {
+        return Err("png: image data too short".into());
+    }
+    // unfilter in place into `img` (row-major, `stride` bytes per row)
+    let mut img = vec![0u8; stride * h];
+    for y in 0..h {
+        let ft = raw[y * (stride + 1)];
+        let src = &raw[y * (stride + 1) + 1..(y + 1) * (stride + 1)];
+        let (done, cur) = img.split_at_mut(y * stride);
+        let cur = &mut cur[..stride];
+        let up = if y > 0 { &done[(y - 1) * stride..] } else { &[][..] };
+        for x in 0..stride {
+            let a = if x >= bpp { cur[x - bpp] as i32 } else { 0 };
+            let b = up.get(x).copied().unwrap_or(0) as i32;
+            let c = if x >= bpp { up.get(x - bpp).copied().unwrap_or(0) as i32 } else { 0 };
+            let pred = match ft {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                4 => {
+                    let p = a + b - c;
+                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                    if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+                f => return Err(format!("png: bad filter type {f}")),
+            };
+            cur[x] = (src[x] as i32 + pred) as u8;
+        }
+    }
+    // sample k (0-based, in channel units) of row y, scaled to 8 bits
+    let max = (1u32 << depth.min(8)) - 1;
+    let sample = |y: usize, k: usize| -> u8 {
+        let row = &img[y * stride..(y + 1) * stride];
+        match depth {
+            16 => row[k * 2],
+            8 => row[k],
+            d => {
+                let bit = k * d;
+                let v = (row[bit / 8] >> (8 - d - bit % 8)) as u32 & max;
+                (v * 255 / max) as u8
+            }
+        }
+    };
+    let raw_index = |y: usize, k: usize| -> usize {
+        let row = &img[y * stride..(y + 1) * stride];
+        if depth == 8 {
+            row[k] as usize
+        } else {
+            let bit = k * depth;
+            ((row[bit / 8] >> (8 - depth - bit % 8)) as u32 & max) as usize
+        }
+    };
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            px.push(match ctype {
+                0 => {
+                    let g = sample(y, x);
+                    [g, g, g, 255]
+                }
+                2 => [sample(y, x * 3), sample(y, x * 3 + 1), sample(y, x * 3 + 2), 255],
+                3 => {
+                    let i = raw_index(y, x);
+                    let c = plte.get(i * 3..i * 3 + 3).ok_or("png: palette index out of range")?;
+                    [c[0], c[1], c[2], trns.get(i).copied().unwrap_or(255)]
+                }
+                4 => {
+                    let g = sample(y, x * 2);
+                    [g, g, g, sample(y, x * 2 + 1)]
+                }
+                _ => [sample(y, x * 4), sample(y, x * 4 + 1), sample(y, x * 4 + 2), sample(y, x * 4 + 3)],
+            });
+        }
+    }
+    Ok(Rgba { w, h, px })
 }

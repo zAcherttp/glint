@@ -107,6 +107,11 @@ in the shadow of the first shadowed directional light), `spots(scale, cover, col
 `puddles(scale, cover)` (wet patches: smooth and darker where noise exceeds 1-cover; pair with `ssr`),
 `wave_line(axis, freq, amp, width, color2, offset)` (the hamon line on a blade; the band turns frosty: less metallic, rougher).
 
+One image pattern: `image("file.png", axis, scale)` projects a PNG along `axis` (x, y or z; default z, so it
+faces the camera on an unrotated mesh; y lays it on a floor) onto the object, repeating every `scale` units,
+and multiplies `base` (set `base = #ffffff` for the image's own colours). Any PNG that is not interlaced
+works; the path is relative to the preset file.
+
 ## Geometry builders
 `box(w,h,d)`, `sphere(r,seg)`, `torus(R,r,seg,sides)`, `cylinder(r,h,seg)`, `cone(r,h,seg)`, `plane(w,d)`,
 `capsule(r,h,seg)`, `lathe(profile, seg)`, `extrude(profile, depth)`, `sweep(profile, curve, twist, taper)`,
