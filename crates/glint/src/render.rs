@@ -1604,6 +1604,8 @@ fn shade(
     let rot = u01(hash2(i as u32, frame)) * 2.0 * PI;
     let nv = n.dot(v).max(1e-4);
     let refl = (-v).reflect(n);
+    let nvr = n.dot(v); // n faces v, so this is nv before its 1e-4 floor
+    let a = rough * rough;
 
     let mut sun_vis: Option<f32> = None;
     let mut col = V3::ZERO;
@@ -1639,28 +1641,34 @@ fn shade(
                 if d2 >= l.range * l.range {
                     continue; // outside the light's window: contributes exactly 0
                 }
-                let dist = d2.sqrt();
-                let ldir = d / dist.max(1e-6);
+                let rinv = 1.0 / d2.sqrt().max(1e-6);
+                let ldir = d * rinv;
                 let nl = n.dot(ldir);
                 if nl <= 0.0 {
                     continue;
                 }
-                let win = (1.0 - (dist / l.range).powi(4)).clamp(0.0, 1.0).powi(2);
-                let mut att = win / (d2 + l.soft * l.soft + 1e-4);
+                let x2 = d2 * (1.0 / (l.range * l.range));
+                let win = (1.0 - x2 * x2).clamp(0.0, 1.0);
+                let mut att = win * win;
                 if l.kind == LightKind::Spot {
                     att *= smoothstep(l.cos_cone, l.cos_cone + (1.0 - l.cos_cone) * 0.3, (-ldir).dot(l.dir));
                     att *= sh();
                 }
-                // sphere light (emissive proxies, `soft` point lights): widen the lobe by the light's angular
-                // radius and renormalise (Karis 2013), so a big emitter reflects as a broad glow, not a pinpoint
-                let spec = if l.soft > 0.0 {
-                    let a = rough * rough;
-                    let aw = (a + l.soft / (2.0 * dist.max(1e-4))).min(1.0);
-                    ggx(n, v, ldir, aw.sqrt(), f0) * ((a / aw) * (a / aw))
-                } else {
-                    ggx(n, v, ldir, rough, f0)
-                };
-                col += (diff_c * (nl / PI) + spec) * l.radiance * att;
+                // GGX with the sphere-light lobe widening of Karis 2013 (alpha' = alpha + soft / 2d, energy
+                // renormalised by (alpha / alpha')^2), written out so it costs one division: with H = v + l,
+                // |H|^2 = 2 + 2 v.l, n.h = (n.v + n.l) / |H| and v.h = |H| / 2, and the alpha'^2 of D cancels the
+                // renormalisation. Spec = nl a^2 |H|^4 / (4 pi X^2 G1 G2) with X = (n.v + n.l)^2 (a'^2 - 1) + |H|^2.
+                let aw = (a + l.soft * 0.5 * rinv).min(1.0);
+                let hh = (2.0 + 2.0 * v.dot(ldir)).max(1e-8);
+                let nh = (nvr + nl).max(0.0);
+                let xx = nh * nh * (aw * aw - 1.0) + hh;
+                let kr = aw.sqrt() + 1.0;
+                let k = kr * kr * 0.125;
+                let g = (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k);
+                let q = att / ((d2 + l.soft * l.soft + 1e-4) * (4.0 * PI * xx * xx * g));
+                let spec = fresnel(f0, (hh.sqrt() * 0.5).min(1.0)) * (nl * a * a * hh * hh);
+                // diffuse nl / pi carries the same q once the GGX denominator is multiplied back in
+                col += (diff_c * (nl * 4.0 * xx * xx * g) + spec) * (l.radiance * q);
             }
             LightKind::Softbox => {
                 let ld = (l.pos - p).norm();
@@ -2317,23 +2325,52 @@ fn dof(
 /// Tileable water-caustic brightness (0..~1) at (u, v), time t: a few rounds of domain warping whose
 /// inverse-distance sum peaks along thin bright filaments.
 fn caustic(u: f32, v: f32, t: f32) -> f32 {
+    // Same field as `caustic_ref` (the classic "tileable water caustic" iteration), but every trig call there
+    // takes an argument near -250, where libm pays for a slow range reduction. Shifting by 78 pi (39 periods)
+    // keeps the arguments within a few radians, and angle-addition turns six calls per step into two sincos.
+    const SHIFT: f32 = 250.0 - 78.0 * PI;
     let tau = 2.0 * PI;
-    let (px, py) = ((u * tau).rem_euclid(tau) - 250.0, (v * tau).rem_euclid(tau) - 250.0);
-    let (mut ix, mut iy) = (px, py);
+    let (mu, mv) = ((u * tau).rem_euclid(tau), (v * tau).rem_euclid(tau));
+    let (px, py) = (mu - 250.0, mv - 250.0);
+    let (qx, qy) = (mu - SHIFT, mv - SHIFT); // px, py less 39 whole periods
+    let (mut sx, mut cx) = sincos(qx);
+    let (mut sy, mut cy) = sincos(qy);
     let mut c = 1.0f32;
     let inten = 0.005f32;
     for n in 0..4 {
         let tt = t * (1.0 - 3.5 / (n as f32 + 1.0));
-        let (nx, ny) = ((tt - ix).cos() + (tt + iy).sin(), (tt - iy).sin() + (tt + ix).cos());
-        ix = px + nx;
-        iy = py + ny;
-        let a = px / ((ix + tt).sin() / inten);
-        let b = py / ((iy + tt).cos() / inten);
+        let (st, ct) = sincos(tt);
+        // cos(tt - ix) + sin(tt + iy), sin(tt - iy) + cos(tt + ix)
+        let nx = (ct * cx + st * sx) + (st * cy + ct * sy);
+        let ny = (st * cy - ct * sy) + (ct * cx - st * sx);
+        (sx, cx) = sincos(qx + nx);
+        (sy, cy) = sincos(qy + ny);
+        // sin(ix + tt), cos(iy + tt)
+        let a = px * inten / (sx * ct + cx * st);
+        let b = py * inten / (cy * ct - sy * st);
         c += 1.0 / (a * a + b * b).sqrt().max(1e-4);
     }
     c /= 4.0;
     let c = (1.17 - c.powf(1.4)).max(0.0);
     c.powi(8).min(2.0)
+}
+
+/// sin and cos together, to about 1e-7 for arguments within a few hundred radians: one quadrant reduction
+/// (pi/2 split in three parts, Cody-Waite, as in Cephes) and two short Taylor polynomials on [-pi/4, pi/4].
+#[inline]
+fn sincos(x: f32) -> (f32, f32) {
+    const MAGIC: f32 = 12_582_912.0; // 1.5 * 2^23: adding it rounds to the nearest integer
+    let q = (x * std::f32::consts::FRAC_2_PI + MAGIC) - MAGIC;
+    let r = ((x - q * 1.570_312_5) - q * 4.837_513e-4) - q * 7.549_79e-8;
+    let r2 = r * r;
+    let s = r + r * r2 * (-0.166_666_67 + r2 * (0.008_333_331 + r2 * -0.000_198_412_7));
+    let c = 1.0 + r2 * (-0.5 + r2 * (0.041_666_668 + r2 * (-0.001_388_888_9 + r2 * 2.480_158_7e-5)));
+    match q as i32 & 3 {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
 }
 
 /// Motion blur as a gather along each pixel's neighbourhood-max velocity (McGuire et al. 2012, "A
@@ -2518,5 +2555,54 @@ mod fast_math_tests {
             .map(|x| (super::acos_fast(x) - x.acos()).abs())
             .fold(0.0f32, f32::max);
         assert!(worst < 1e-4, "worst {worst}");
+    }
+
+    #[test]
+    fn sincos_is_close() {
+        let worst = (-40000..=40000)
+            .map(|k| k as f32 / 100.0)
+            .map(|x| {
+                let (s, c) = super::sincos(x);
+                (s - x.sin()).abs().max((c - x.cos()).abs())
+            })
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-6, "worst {worst}");
+    }
+
+    /// The direct form of `caustic`: libm trig at the original arguments.
+    fn caustic_ref(u: f32, v: f32, t: f32) -> f32 {
+        let tau = 2.0 * std::f32::consts::PI;
+        let (px, py) = ((u * tau).rem_euclid(tau) - 250.0, (v * tau).rem_euclid(tau) - 250.0);
+        let (mut ix, mut iy) = (px, py);
+        let mut c = 1.0f32;
+        for n in 0..4 {
+            let tt = t * (1.0 - 3.5 / (n as f32 + 1.0));
+            let (nx, ny) = ((tt - ix).cos() + (tt + iy).sin(), (tt - iy).sin() + (tt + ix).cos());
+            ix = px + nx;
+            iy = py + ny;
+            let a = px / ((ix + tt).sin() / 0.005);
+            let b = py / ((iy + tt).cos() / 0.005);
+            c += 1.0 / (a * a + b * b).sqrt().max(1e-4);
+        }
+        c /= 4.0;
+        (1.17 - c.powf(1.4)).max(0.0).powi(8).min(2.0)
+    }
+
+    #[test]
+    fn caustic_matches_direct_form() {
+        let (mut worst, mut sum, mut n) = (0.0f32, 0.0f32, 0);
+        for t in [0.0f32, 1.7, 13.0, 95.5] {
+            for i in 0..200 {
+                for j in 0..200 {
+                    let (u, v) = (i as f32 / 97.0 - 1.0, j as f32 / 89.0 - 1.0);
+                    let d = (super::caustic(u, v, t) - caustic_ref(u, v, t)).abs();
+                    worst = worst.max(d);
+                    sum += d;
+                    n += 1;
+                }
+            }
+        }
+        // the old arguments near -250 carry ~1e-5 rounding of their own, so the two forms agree only closely
+        assert!(sum / (n as f32) < 1e-4 && worst < 0.05, "mean {} worst {worst}", sum / n as f32);
     }
 }

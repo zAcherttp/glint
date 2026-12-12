@@ -87,6 +87,9 @@ maps: TAA averages the shimmer of distant texels.
 
 ### 3.4 Lighting (deferred)
 - BRDF: GGX specular + Lambert diffuse, Schlick Fresnel, metallic/roughness workflow (matches glTF).
+  Point and spot lights use a closed form: with H = v + l, |H|^2 = 2 + 2 v.l, n.h = (n.v + n.l) / |H| and
+  v.h = |H| / 2, so no half vector is normalised; the sphere-light renormalisation (alpha / alpha')^2 cancels
+  alpha'^2 in D, and diffuse and specular share one reciprocal with the distance falloff.
 - Lights: directional, point, spot, **softbox** (a rectangle light). Softbox specular uses the
   "representative point" trick (closest point on the rectangle to the reflection ray) so polished metal shows a
   long streak highlight. That streak is the main look of the katana. Point and spot lights with a `soft` radius

@@ -50,6 +50,10 @@
   orbs 9.1 -> 4.8 ms, planet 6.1 -> 3.8, koi 7.1 -> 4.6, neon 7.1 -> 4.6, clockwork 8.4 -> 5.5.
 - Terminal output on its own thread: rendering overlaps the terminal draining a frame (one frame queued at
   most). Value noise computes its shared corner hashes once (16 hash calls instead of 32, bit-identical).
+- Point and spot lights shade with one division: GGX with the sphere-light widening written out (the
+  renormalisation cancels), so lighting is 17-20% faster in lava, neon and orbs. Caustics reduce their
+  arguments by whole periods and share sincos through angle addition (14 polynomial sincos for 24 libm calls).
+  Half-res AO, GI and SSR trace in one pass; the sky fill runs inside the lighting pass.
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
