@@ -1460,6 +1460,18 @@ fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32) -> Surf {
     s
 }
 
+/// acos to within 7e-5 rad (Abramowitz & Stegun 4.4.45): a square root and a cubic instead of a libm call.
+#[inline]
+fn acos_fast(x: f32) -> f32 {
+    let a = x.abs().min(1.0);
+    let r = (1.0 - a).sqrt() * (1.570_728_8 + a * (-0.212_114_4 + a * (0.074_261 + a * -0.018_729_3)));
+    if x < 0.0 {
+        PI - r
+    } else {
+        r
+    }
+}
+
 #[inline]
 fn fresnel(f0: V3, c: f32) -> V3 {
     let k = (1.0 - c).clamp(0.0, 1.0).powi(5);
@@ -1611,7 +1623,7 @@ fn shade(
                 // lobe width vs angular size of the strip's short side
                 let a = rough * rough;
                 let rho = l.half.0.min(l.half.1) / dist;
-                let ang = refl.dot(ls).clamp(-1.0, 1.0).acos();
+                let ang = acos_fast(refl.dot(ls));
                 let lobe = (a * 1.2).max(0.004);
                 let cover = (rho / lobe).min(1.0);
                 let hv = (v + ls).norm();
@@ -2397,5 +2409,17 @@ fn lens(hdr: &mut [V3], w: usize, h: usize, streaks: f32, flare: f32, threshold:
                 *o += s * flare;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod fast_math_tests {
+    #[test]
+    fn acos_fast_is_close() {
+        let worst = (-1000..=1000)
+            .map(|k| k as f32 / 1000.0)
+            .map(|x| (super::acos_fast(x) - x.acos()).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "worst {worst}");
     }
 }
