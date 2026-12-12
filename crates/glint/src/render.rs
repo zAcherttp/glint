@@ -541,37 +541,33 @@ impl Renderer {
             let at = move |hx: usize, hy: usize| ((hx * 2 + ox).min(w - 1), (hy * 2 + oy).min(h - 1));
             let g = &self.g;
             self.half_key.resize(hw * hh, (f32::INFINITY, V3::ZERO));
+            self.half_aogi.resize(hw * hh, (1.0, V3::ZERO));
+            self.half_refl.resize(hw * hh, (V3::ZERO, 0.0));
+            let hist = &self.hist;
+            let frame = self.frame;
+            let hv = self.hist_valid && cfg.gi > 0.0;
+            let radius = cfg.ao_radius;
+            let n = if self.lite { AO_SAMPLES / 2 } else { AO_SAMPLES };
+            let (pvp, eye) = (self.prev_vp, fe.eye);
+            // one pass traces everything a half-res pixel needs (each pass costs a pool hand-off)
+            let (ap, rp) = (SendPtr(self.half_aogi.as_mut_ptr()), SendPtr(self.half_refl.as_mut_ptr()));
             par_rows(&mut self.half_key, hw, |hy, row| {
                 for (hx, o) in row.iter_mut().enumerate() {
                     let (x, y) = at(hx, hy);
                     let i = y * w + x;
                     *o = if g.mat[i] == BG { (f32::INFINITY, V3::ZERO) } else { (g.depth[i], g.nrm[i]) };
+                    let k = hy * hw + hx;
+                    // SAFETY: the three half-res buffers share a layout; row hy belongs to this task alone.
+                    unsafe {
+                        if do_ao {
+                            *ap.get().add(k) = ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame, n);
+                        }
+                        if do_ssr {
+                            *rp.get().add(k) = ssr(scene, g, hist, &vp, &pvp, eye, w, h, x, y, frame);
+                        }
+                    }
                 }
             });
-            let hist = &self.hist;
-            let frame = self.frame;
-            if do_ao {
-                let hv = self.hist_valid && cfg.gi > 0.0;
-                let radius = cfg.ao_radius;
-                let n = if self.lite { AO_SAMPLES / 2 } else { AO_SAMPLES };
-                self.half_aogi.resize(hw * hh, (1.0, V3::ZERO));
-                par_rows(&mut self.half_aogi, hw, |hy, row| {
-                    for (hx, o) in row.iter_mut().enumerate() {
-                        let (x, y) = at(hx, hy);
-                        *o = ao_gi(g, hist, hv, &vp, w, h, x, y, radius, frame, n);
-                    }
-                });
-            }
-            if do_ssr {
-                let (pvp, eye) = (self.prev_vp, fe.eye);
-                self.half_refl.resize(hw * hh, (V3::ZERO, 0.0));
-                par_rows(&mut self.half_refl, hw, |hy, row| {
-                    for (hx, o) in row.iter_mut().enumerate() {
-                        let (x, y) = at(hx, hy);
-                        *o = ssr(scene, g, hist, &vp, &pvp, eye, w, h, x, y, frame);
-                    }
-                });
-            }
             // joint bilateral upsample: bilinear weights times depth and normal agreement
             let key = &self.half_key;
             let weights = move |x: usize, y: usize| -> [(usize, f32); 4] {
@@ -654,22 +650,19 @@ impl Renderer {
             let frame = self.frame;
             let fe = &fe;
             let shadows = &shadows;
+            // background pixels get the sky in the same pass when the preset shows one
+            let sky = scene.env.sky_background.then(|| cam_basis(scene, fe, w as f32 / (h as f32 * self.pixel_aspect)));
             par_rows(&mut self.lit, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = shade(scene, fe, shadows, g, aogi, refl, &vp, w, h, y * w + x, frame);
-                }
-            });
-        }
-        if scene.env.sky_background {
-            let (g, fe) = (&self.g, &fe);
-            let basis = cam_basis(scene, fe, w as f32 / (h as f32 * self.pixel_aspect));
-            par_rows(&mut self.lit, w, |y, row| {
-                for (x, o) in row.iter_mut().enumerate() {
-                    if g.mat[y * w + x] == BG {
-                        let nx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
-                        let ny = 1.0 - ((y as f32 + 0.5) / h as f32) * 2.0;
-                        *o = sky_color(scene, fe, (basis.fwd + basis.rx * nx + basis.uy * ny).norm());
-                    }
+                    let i = y * w + x;
+                    *o = match &sky {
+                        Some(basis) if g.mat[i] == BG => {
+                            let nx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+                            let ny = 1.0 - ((y as f32 + 0.5) / h as f32) * 2.0;
+                            sky_color(scene, fe, (basis.fwd + basis.rx * nx + basis.uy * ny).norm())
+                        }
+                        _ => shade(scene, fe, shadows, g, aogi, refl, &vp, w, h, i, frame),
+                    };
                 }
             });
         }
