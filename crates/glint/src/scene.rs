@@ -333,6 +333,8 @@ pub struct RenderCfg {
     pub halftone_cell: f32,
     pub contrast: f32,
     pub saturation: f32,
+    /// split-tone colour grade: multipliers weighted toward shadows, mids and highlights (white = neutral)
+    pub tint: [V3; 3],
     pub lift: f32,
     pub gain: f32,
     pub vignette: f32,
@@ -487,6 +489,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         halftone_cell: r.f("halftone_cell", 4.0),
         contrast: r.f("contrast", 1.0),
         saturation: r.f("saturation", 1.0),
+        tint: [r.c("tint_shadows", V3::ONE), r.c("tint_mids", V3::ONE), r.c("tint_highlights", V3::ONE)],
         lift: r.f("lift", 0.0),
         gain: r.f("gain", 1.0),
         vignette: r.f("vignette", 0.2),

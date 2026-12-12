@@ -1369,6 +1369,12 @@ pub fn tone(c: V3, cfg: &RenderCfg) -> V3 {
     d = d.map(|x| (x - 0.4) * cfg.contrast + 0.4);
     let l = d.luma();
     d = V3::splat(l).lerp(d, cfg.saturation);
+    if cfg.tint != [V3::ONE; 3] {
+        // split toning on display luma: (1-l)², 2l(1-l), l² sum to one, so equal tints act as one filter
+        let l = d.luma().clamp(0.0, 1.0);
+        let (ws, wh) = ((1.0 - l) * (1.0 - l), l * l);
+        d = d * (cfg.tint[0] * ws + cfg.tint[1] * (1.0 - ws - wh) + cfg.tint[2] * wh);
+    }
     d.map(|x| cfg.lift + x * (cfg.gain - cfg.lift)).clamp01()
 }
 

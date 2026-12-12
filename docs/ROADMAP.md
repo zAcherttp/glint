@@ -25,13 +25,13 @@ Status key: done, next, later.
 Look
 - [x] Katana detail: visible ito wrap diamonds
 - [ ] Katana: tsuba rim catch light, hamon glint as the blade rolls
-- [ ] Contact shadows / screen-space shadows for thin parts
+- [x] Contact shadows / screen-space shadows for thin parts
 - [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe
 - [x] Depth of field (gather blur by CoC; camera `aperture`, `focus`)
 - [x] Screen-space reflections (roughness-jittered, history fetch), `puddles` pattern
 - [x] Temporal stability: variance clipping toward the box centre, motion-aware blend
 - [x] Quadrant (2x2) mode with 2-colour fit per cell: sharper edges than half-block
-- [ ] Per-preset palette / colour-grade LUT (3 values: shadows, mids, highlights)
+- [x] Per-preset colour grade (`tint_shadows`, `tint_mids`, `tint_highlights`)
 
 Content
 - [x] `lava` (metaball lamp), `neon` (rainy street, reflections), `monolith` (fog, god rays),
