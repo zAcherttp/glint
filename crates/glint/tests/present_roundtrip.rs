@@ -138,3 +138,16 @@ fn stream_reproduces_frames_256_and_16() {
     check("orbs", ColorDepth::C256);
     check("orbs", ColorDepth::C16);
 }
+
+#[test]
+fn unchanged_frame_sends_nothing() {
+    let cell = Cell { ch: '▀', fg: [200, 100, 50], bg: [10, 20, 30] };
+    let cells = vec![cell; 8 * 4];
+    let mut p = Presenter::new(8, 4);
+    assert!(!p.encode(&cells, ColorDepth::True).is_empty());
+    assert_eq!(p.encode(&cells, ColorDepth::True), "", "a repeat frame must not even send the sync wrapper");
+    let mut changed = cells.clone();
+    changed[5].fg = [0, 255, 0];
+    let s = p.encode(&changed, ColorDepth::True).to_string();
+    assert!(s.starts_with("\x1b[?2026h") && s.ends_with("\x1b[?2026l"), "{s:?}");
+}
