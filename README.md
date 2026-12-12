@@ -1,8 +1,9 @@
 # glint
 
 Terminal screensavers with a real lighting engine. Soft area lights, shadows, ambient occlusion, one-bounce
-global illumination, screen-space reflections, temporal anti-aliasing, bloom and filmic tonemapping, all on the CPU, drawn with
-half-blocks, quadrant blocks, braille dots or halftone. ~650 KB binary, one dependency.
+global illumination, screen-space reflections, volumetric light, depth of field, temporal anti-aliasing, bloom
+and filmic tonemapping, all on the CPU, drawn with half-blocks, quadrant blocks, braille dots or halftone.
+~700 KB binary, one dependency.
 
 <p align="center">
   <img src="docs/media/katana.gif" width="49%" alt="katana preset"> <img src="docs/media/neon.gif" width="49%" alt="neon preset">
@@ -12,9 +13,9 @@ half-blocks, quadrant blocks, braille dots or halftone. ~650 KB binary, one depe
 
 Recorded with `glint record`, which draws the exact cells a terminal would show.
 
-Built-in presets: `katana` (blade, glowing collar, embers), `orbs` (glossy spheres, GI colour bleed), `lava`
-(metaballs in a glass lamp), `monolith` (god rays through volumetric fog), `clockwork` (meshing spoked gears), `neon` (sign over a wet street in the rain, screen-space reflections), `koi` (fish circling over
-caustics in a sunlit pond).
+Built-in presets: `katana` (blade, glowing collar, embers), `neon` (sign over a wet street in the rain),
+`koi` (fish circling over caustics in a sunlit pond), `lava` (metaballs in a glass lamp), `monolith` (beams
+through fog among standing stones), `clockwork` (meshing spoked gears), `orbs` (glossy spheres, GI colour bleed).
 
 ```
 cargo install --path crates/glint-cli
@@ -45,7 +46,8 @@ TRAPALRM() { glint katana neon --cycle 120 }
 ## Make your own
 
 **No code:** `glint new mine`, then run `glint presets/mine` and edit `presets/mine/mine.glint`. The running
-screensaver reloads on every save. Format: [docs/PRESET_FORMAT.md](docs/PRESET_FORMAT.md).
+screensaver reloads on every save. Format: [docs/PRESET_FORMAT.md](docs/PRESET_FORMAT.md). Scenes are built from
+geometry builders (box, sphere, lathe, sweep, gear, ...) or models (`"ship.obj"`, `"ship.glb"`).
 
 **Code:** depend on the engine crate `glintfx` and implement `Saver`:
 
