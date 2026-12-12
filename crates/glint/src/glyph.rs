@@ -160,11 +160,16 @@ impl Glypher {
         };
         let depth = cfg.color;
         let bg8 = quant(bg, depth, 0.5);
-        let mut shape_cache = ShapeCache::default();
         // shape mode works on lightness: computed once per source pixel, then sampled as a scalar
         let bl = bg.luma();
         let lum: Vec<f32> = if cfg.mode == Mode::Shape {
-            src.iter().map(|c| ((c.luma() - bl) / (1.0 - bl)).clamp(0.0, 1.0).powf(0.8)).collect()
+            let mut l = vec![0.0f32; src.len()];
+            crate::render::par_rows(&mut l, sw, |y, row| {
+                for (o, c) in row.iter_mut().zip(&src[y * sw..]) {
+                    *o = ((c.luma() - bl) / (1.0 - bl)).clamp(0.0, 1.0).powf(0.8);
+                }
+            });
+            l
         } else {
             Vec::new()
         };
@@ -185,6 +190,69 @@ impl Glypher {
             Dither::Halftone => halftone(x, y, cfg.halftone_angle, cfg.halftone_cell),
             Dither::None => 0.5,
         };
+        let shape_cell = |cx: usize, cy: usize, cache: &mut ShapeCache| -> Cell {
+            // after alexharri.com/blog/ascii-rendering: lightness in six staggered circles,
+            // contrast-enhanced, then the glyph whose coverage vector is nearest
+            let r = crate::shapes::SHAPE_RADIUS * 0.55;
+            let (dx, dy) = (r * 2.0, r * 1.5);
+            let mut v = [0.0f32; 6];
+            for (k, &(u, w)) in crate::shapes::SHAPE_CIRCLES.iter().enumerate() {
+                let (gx, gy) = ((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0);
+                v[k] = (atl(gx, gy) * 2.0 + atl(gx - dx, gy) + atl(gx + dx, gy) + atl(gx, gy - dy) + atl(gx, gy + dy))
+                    * (1.0 / 6.0);
+            }
+            // flat light (no shape inside the cell, none at its edges): the brightness ramp reads
+            // better than the narrow glyphs whose coverage happens to be even
+            let (lo, hi) = v.iter().fold((1.0f32, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+            let mean = v.iter().sum::<f32>() / 6.0;
+            let flat = cfg.shape_flat > 0.0 && hi - lo < cfg.shape_flat * hi.max(0.05);
+            // directional contrast: a circle next to brighter light just outside the cell is
+            // crushed, so the glyph hugs the edge instead of straddling it
+            if cfg.shape_edges > 1.0 {
+                let ext: [f32; 10] = std::array::from_fn(|j| {
+                    let (u, w) = SHAPE_OUTER[j];
+                    atl((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0)
+                });
+                let e = cfg.shape_edges;
+                for (k, x) in v.iter_mut().enumerate() {
+                    let mx = SHAPE_AFFECT[k].iter().fold(*x, |a, &j| a.max(ext[j as usize]));
+                    *x = crush(*x, mx, e);
+                }
+            }
+            let m = v.iter().fold(0.0f32, |a, &b| a.max(b));
+            if m > 1e-4 && cfg.shape_contrast > 1.0 {
+                for x in v.iter_mut() {
+                    *x = crush(*x, m, cfg.shape_contrast);
+                }
+            }
+            let ch = if m < 0.02 {
+                ' '
+            } else if flat {
+                let ramp = &cfg.ramp;
+                ramp[((mean * (ramp.len() - 1) as f32).round() as usize).min(ramp.len() - 1)]
+            } else {
+                cache.get(&v)
+            };
+            if ch == ' ' {
+                Cell { ch: ' ', fg: bg8, bg: bg8 }
+            } else {
+                let c = at(cx as f32 * 2.0 + 1.0, cy as f32 * 3.0 + 1.5);
+                let ml = c.max_c().max(1e-4);
+                let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, m).max(0.4), depth, 0.5);
+                Cell { ch, fg, bg: bg8 }
+            }
+        };
+        if cfg.mode == Mode::Shape {
+            out.clear();
+            out.resize(self.cols * self.rows, Cell { ch: ' ', fg: bg8, bg: bg8 });
+            crate::render::par_rows(out, self.cols, |cy, row| {
+                let mut cache = ShapeCache::default();
+                for (cx, c) in row.iter_mut().enumerate() {
+                    *c = shape_cell(cx, cy, &mut cache);
+                }
+            });
+            return;
+        }
         out.clear();
         out.reserve(self.cols * self.rows);
         for cy in 0..self.rows {
@@ -268,62 +336,7 @@ impl Glypher {
                             Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg, bg: bg8 }
                         }
                     }
-                    Mode::Shape => {
-                        // after alexharri.com/blog/ascii-rendering: lightness in six staggered circles,
-                        // contrast-enhanced, then the glyph whose coverage vector is nearest
-                        let r = crate::shapes::SHAPE_RADIUS * 0.55;
-                        let (dx, dy) = (r * 2.0, r * 1.5);
-                        let mut v = [0.0f32; 6];
-                        for (k, &(u, w)) in crate::shapes::SHAPE_CIRCLES.iter().enumerate() {
-                            let (gx, gy) = ((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0);
-                            v[k] = (atl(gx, gy) * 2.0
-                                + atl(gx - dx, gy)
-                                + atl(gx + dx, gy)
-                                + atl(gx, gy - dy)
-                                + atl(gx, gy + dy))
-                                * (1.0 / 6.0);
-                        }
-                        // flat light (no shape inside the cell, none at its edges): the brightness ramp reads
-                        // better than the narrow glyphs whose coverage happens to be even
-                        let (lo, hi) = v.iter().fold((1.0f32, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
-                        let mean = v.iter().sum::<f32>() / 6.0;
-                        let flat = cfg.shape_flat > 0.0 && hi - lo < cfg.shape_flat * hi.max(0.05);
-                        // directional contrast: a circle next to brighter light just outside the cell is
-                        // crushed, so the glyph hugs the edge instead of straddling it
-                        if cfg.shape_edges > 1.0 {
-                            let ext: [f32; 10] = std::array::from_fn(|j| {
-                                let (u, w) = SHAPE_OUTER[j];
-                                atl((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0)
-                            });
-                            let e = cfg.shape_edges;
-                            for (k, x) in v.iter_mut().enumerate() {
-                                let mx = SHAPE_AFFECT[k].iter().fold(*x, |a, &j| a.max(ext[j as usize]));
-                                *x = crush(*x, mx, e);
-                            }
-                        }
-                        let m = v.iter().fold(0.0f32, |a, &b| a.max(b));
-                        if m > 1e-4 && cfg.shape_contrast > 1.0 {
-                            for x in v.iter_mut() {
-                                *x = crush(*x, m, cfg.shape_contrast);
-                            }
-                        }
-                        let ch = if m < 0.02 {
-                            ' '
-                        } else if flat {
-                            let ramp = &cfg.ramp;
-                            ramp[((mean * (ramp.len() - 1) as f32).round() as usize).min(ramp.len() - 1)]
-                        } else {
-                            shape_cache.get(&v)
-                        };
-                        if ch == ' ' {
-                            Cell { ch: ' ', fg: bg8, bg: bg8 }
-                        } else {
-                            let c = at(cx as f32 * 2.0 + 1.0, cy as f32 * 3.0 + 1.5);
-                            let ml = c.max_c().max(1e-4);
-                            let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, m).max(0.4), depth, 0.5);
-                            Cell { ch, fg, bg: bg8 }
-                        }
-                    }
+                    Mode::Shape => unreachable!("shape mode returns above"),
                     Mode::Ascii => {
                         let ramp = &cfg.ramp;
                         let c = sample(cx, cy);
@@ -506,17 +519,27 @@ pub fn shape_match(v: &[f32; 6]) -> char {
 }
 
 /// Per-frame memo of [`shape_match`] on lightness quantised to 5 bits per circle (as in the article):
-/// neighbouring cells repeat the same few vectors, so most lookups skip the 95-glyph search.
-#[derive(Default)]
+/// neighbouring cells repeat the same few vectors, so most lookups skip the 95-glyph search. Direct-mapped,
+/// 4096 slots; a collision just recomputes.
 struct ShapeCache {
-    map: std::collections::HashMap<u32, char>,
+    slots: Vec<(u32, char)>,
+}
+
+impl Default for ShapeCache {
+    fn default() -> Self {
+        ShapeCache { slots: vec![(u32::MAX, ' '); 4096] }
+    }
 }
 
 impl ShapeCache {
     fn get(&mut self, v: &[f32; 6]) -> char {
         let q: [u32; 6] = std::array::from_fn(|k| ((v[k] * 32.0) as u32).min(31));
         let key = q.iter().fold(0u32, |a, &x| a << 5 | x);
-        *self.map.entry(key).or_insert_with(|| shape_match(&std::array::from_fn(|k| (q[k] as f32 + 0.5) / 32.0)))
+        let slot = &mut self.slots[(key.wrapping_mul(0x9E37_79B1) >> 20) as usize];
+        if slot.0 != key {
+            *slot = (key, shape_match(&std::array::from_fn(|k| (q[k] as f32 + 0.5) / 32.0)));
+        }
+        slot.1
     }
 }
 

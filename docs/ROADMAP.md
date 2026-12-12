@@ -27,7 +27,9 @@ Look
 - [x] Katana detail: visible ito wrap diamonds
 - [ ] Katana: tsuba rim catch light, hamon glint as the blade rolls
 - [x] Contact shadows / screen-space shadows for thin parts
-- [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe
+- [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe. Tried GGX at the
+  representative point with width-widened roughness: correct shape, but peaks far above the tuned gaussian on polished
+  steel, so it needs a light-intensity unit change and a retune of every softbox preset
 - [x] Depth of field (gather blur by CoC; camera `aperture`, `focus`)
 - [x] Screen-space reflections (roughness-jittered, history fetch), `puddles` pattern
 - [x] Temporal stability: variance clipping toward the box centre, motion-aware blend
