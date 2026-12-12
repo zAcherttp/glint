@@ -3,7 +3,7 @@
 Terminal screensavers with a real lighting engine. Soft area lights, shadows, ambient occlusion, one-bounce
 global illumination, screen-space reflections, volumetric light, depth of field, temporal anti-aliasing, bloom
 and filmic tonemapping, all on the CPU, drawn with half-blocks, quadrant blocks, braille dots, halftone or ASCII.
-~700 KB binary, one dependency.
+~850 KB binary, one dependency (crossterm). Loads OBJ and glTF models with PNG and JPEG textures.
 
 <p align="center">
   <img src="docs/media/katana.gif" width="49%" alt="katana preset"> <img src="docs/media/neon.gif" width="49%" alt="neon preset">
