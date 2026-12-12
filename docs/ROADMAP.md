@@ -54,6 +54,10 @@ Engine
 - [x] Row-band binning, parallel raster, visibility buffer (attributes resolved once per pixel)
 - [ ] SIMD rasteriser (8-wide edge functions)
 - [x] Persistent worker pool (no per-pass thread spawn)
+- [ ] Cheaper pass hand-off. An empty pass costs ~40 us (condvar wake-ups; `tests/pool_overhead.rs`). A
+  lock-free pool with cache-line-padded counters and spinning workers cut that to 4-8 us, but whole frames got
+  3-40% slower (median of 6 interleaved runs): workers spinning through the serial stages steal the main
+  thread's hyperthread sibling and power budget. Fusing passes is the better lever.
 - [x] Volume pass at half resolution with depth-aware upsample
 - [x] Frame budget governor per stage (drop AO samples before resolution)
 - [x] Idle mode: when the image is converged and static, drop to 2 fps and send nothing
