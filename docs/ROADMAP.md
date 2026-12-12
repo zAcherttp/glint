@@ -59,6 +59,11 @@ Engine
   3-40% slower (median of 6 interleaved runs): workers spinning through the serial stages steal the main
   thread's hyperthread sibling and power budget. Fusing passes is the better lever.
 - [x] Volume pass at half resolution with depth-aware upsample
+- [ ] Faster volume march. It is 4-5 ms of monolith's 7 ms lighting on one thread (168k steps a frame at
+  240x70). Tried without measurable gain: hoisting directional phase and affine shadow-map coordinates out of
+  the step loop, a polynomial exp for density and transmittance, the upsample's exp. Shadow taps cost only
+  ~0.7 ms. Next: fewer steps where the density is flat (analytic integral below `volume_height`), or march
+  in light space.
 - [x] Frame budget governor per stage (drop AO samples before resolution)
 - [x] Idle mode: when the image is converged and static, drop to 2 fps and send nothing
 
