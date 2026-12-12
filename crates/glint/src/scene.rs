@@ -146,6 +146,18 @@ pub enum Pattern {
         scale: f32,
         cover: f32,
     },
+    /// animated water caustics on the object XZ plane, added as light: scale, speed, colour (x strength)
+    Caustics {
+        scale: f32,
+        speed: f32,
+        color: V3,
+    },
+    /// noise blotches of a second colour (koi markings, lichen): scale, cover 0..1, colour
+    Spots {
+        scale: f32,
+        cover: f32,
+        color2: V3,
+    },
     WaveLine {
         axis: usize,
         freq: f32,
@@ -384,6 +396,8 @@ fn parse_pattern(v: &Val, warn: &mut Vec<String>) -> Pattern {
         "stripes" => Pattern::Stripes { scale: n(0, 0.1), axis: axis_of(a.get(1)) },
         "noise" => Pattern::Noise { scale: n(0, 0.1), amount: n(1, 0.3) },
         "diamonds" => Pattern::Diamonds { scale: n(0, 0.05), color2: c(1, V3::splat(0.2)) },
+        "caustics" => Pattern::Caustics { scale: n(0, 0.5), speed: n(1, 0.5), color: c(2, V3::splat(0.6)) },
+        "spots" => Pattern::Spots { scale: n(0, 0.1), cover: n(1, 0.4), color2: c(2, V3::ONE) },
         "puddles" => Pattern::Puddles { scale: n(0, 0.6), cover: n(1, 0.4) },
         "bricks" => Pattern::Bricks { w: n(0, 0.24), h: n(1, 0.08), mortar: c(2, V3::splat(0.05)) },
         "wave_line" => Pattern::WaveLine {
@@ -686,6 +700,8 @@ pub struct FrameEval {
     pub eye: V3,
     pub target: V3,
     pub sdfs: Vec<SdfF>,
+    /// scene time this frame was evaluated at (animated patterns)
+    pub t: f32,
 }
 
 impl Scene {
@@ -783,7 +799,7 @@ impl Scene {
                 });
             }
         }
-        FrameEval { world, strength, lights, eye, target, sdfs }
+        FrameEval { world, strength, lights, eye, target, sdfs, t }
     }
 }
 

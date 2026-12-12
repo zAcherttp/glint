@@ -4,11 +4,12 @@
 - Engine (`glintfx`): CPU raster G-buffer, GGX, softbox/point/spot/directional lights, emissive proxies,
   shadow maps, SSAO, SSGI, TAA, particles, bloom, AgX/ACES, half-block/braille/halftone/ASCII output.
 - `.glint` preset format with animation tracks, procedural patterns and geometry builders; hot reload.
+- Patterns `caustics` (animated, shadowed by the sun) and `spots`.
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
 - Fix: narrow spot lights never reached full strength (penumbra was a fixed 0.05 in cosine).
 - Signed-distance metaballs, thin glass (`transmission`), volumetric god rays, sky background, quad mode.
 - Persistent worker pool; shadow maps cached while nothing moves.
-- CLI (`glint`): run, list, new, snap, record (GIF), bench. Presets: katana, orbs, lava, monolith, clockwork, neon.
+- CLI (`glint`): run, list, new, snap, record (GIF), bench. Presets: katana, orbs, lava, monolith, clockwork, neon, koi.
 - ANSI round-trip test: the presenter's diffed escape stream, replayed in a tiny VT emulator, must match the cells.
 - Golden-image conformance tests.

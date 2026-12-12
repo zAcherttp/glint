@@ -11,6 +11,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("monolith", include_str!("../../../presets/monolith/monolith.glint")),
     ("clockwork", include_str!("../../../presets/clockwork/clockwork.glint")),
     ("neon", include_str!("../../../presets/neon/neon.glint")),
+    ("koi", include_str!("../../../presets/koi/koi.glint")),
 ];
 
 const HELP: &str = "\

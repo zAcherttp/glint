@@ -764,7 +764,7 @@ fn ssr(
         return (V3::ZERO, 0.0);
     }
     let m = &scene.materials[g.mat[i] as usize];
-    let rough = surface(m, g.opos[i]).rough;
+    let rough = surface(m, g.opos[i], 0.0).rough;
     if rough > 0.6 {
         return (V3::ZERO, 0.0);
     }
@@ -839,10 +839,12 @@ struct Surf {
     metal: f32,
     rough: f32,
     emit: V3,
+    /// light that comes through the water surface (caustics): dimmed by the sun's shadow (30% stays: scattered light)
+    sunlit: V3,
 }
 
-fn surface(m: &Material, op: V3) -> Surf {
-    let mut s = Surf { base: m.base, metal: m.metallic, rough: m.roughness, emit: V3::ZERO };
+fn surface(m: &Material, op: V3, t: f32) -> Surf {
+    let mut s = Surf { base: m.base, metal: m.metallic, rough: m.roughness, emit: V3::ZERO, sunlit: V3::ZERO };
     let comp = |a: usize| [op.x, op.y, op.z][a];
     match &m.pattern {
         Pattern::None => {}
@@ -869,6 +871,14 @@ fn surface(m: &Material, op: V3) -> Surf {
             let k = 1.0 - smoothstep(0.26, 0.34, dd);
             s.base = s.base.lerp(*color2, k);
             s.rough *= 1.0 - 0.4 * k;
+        }
+        Pattern::Caustics { scale, speed, color } => {
+            s.sunlit += *color * caustic(op.x / scale, op.z / scale, t * speed);
+        }
+        Pattern::Spots { scale, cover, color2 } => {
+            let n = noise3(op / *scale) * 0.7 + noise3(op / (*scale * 0.35)) * 0.3;
+            let th = 1.0 - cover.clamp(0.0, 1.0);
+            s.base = s.base.lerp(*color2, smoothstep(th - 0.03, th + 0.03, n));
         }
         Pattern::Puddles { scale, cover } => {
             let n = noise3(op / *scale) * 0.75 + noise3(op / (*scale * 0.3)) * 0.25;
@@ -955,7 +965,7 @@ fn shade(
     if n.dot(v) < 0.0 {
         n = -n;
     }
-    let s = surface(m, g.opos[i]);
+    let s = surface(m, g.opos[i], fe.t);
     let diff_c = s.base * (1.0 - s.metal);
     let f0 = V3::splat(0.04).lerp(s.base, s.metal);
     let rough = s.rough.max(0.03);
@@ -963,6 +973,7 @@ fn shade(
     let nv = n.dot(v).max(1e-4);
     let refl = (-v).reflect(n);
 
+    let mut sun_vis: Option<f32> = None;
     let mut col = V3::ZERO;
     for (li, l) in fe.lights.iter().enumerate() {
         let sh = || match &shadows[li] {
@@ -977,6 +988,9 @@ fn shade(
                     continue;
                 }
                 let k = sh();
+                if sun_vis.is_none() && shadows[li].is_some() {
+                    sun_vis = Some(k);
+                }
                 col += (diff_c * (nl / PI) + ggx(n, v, ldir, rough, f0)) * l.radiance * k;
             }
             LightKind::Point | LightKind::Spot => {
@@ -1049,7 +1063,7 @@ fn shade(
     let (sc, sk) = ssr[i];
     col += fr * (env.sky(refl) * ao_k).lerp(sc, sk * cfg.ssr.min(1.0));
     col += diff_c * gi * cfg.gi;
-    col += m.emissive * fe.strength[g.mat[i] as usize] + s.emit;
+    col += m.emissive * fe.strength[g.mat[i] as usize] + s.emit + s.sunlit * (0.3 + 0.7 * sun_vis.unwrap_or(1.0));
 
     if env.fog_density > 0.0 {
         let d = (p - fe.eye).len();
@@ -1555,4 +1569,26 @@ fn dof(src: &[V3], dst: &mut [V3], depth: &[f32], w: usize, h: usize, focus: f32
             *o = acc / wsum;
         }
     });
+}
+
+/// Tileable water-caustic brightness (0..~1) at (u, v), time t: a few rounds of domain warping whose
+/// inverse-distance sum peaks along thin bright filaments.
+fn caustic(u: f32, v: f32, t: f32) -> f32 {
+    let tau = 2.0 * PI;
+    let (px, py) = ((u * tau).rem_euclid(tau) - 250.0, (v * tau).rem_euclid(tau) - 250.0);
+    let (mut ix, mut iy) = (px, py);
+    let mut c = 1.0f32;
+    let inten = 0.005f32;
+    for n in 0..4 {
+        let tt = t * (1.0 - 3.5 / (n as f32 + 1.0));
+        let (nx, ny) = ((tt - ix).cos() + (tt + iy).sin(), (tt - iy).sin() + (tt + ix).cos());
+        ix = px + nx;
+        iy = py + ny;
+        let a = px / ((ix + tt).sin() / inten);
+        let b = py / ((iy + tt).cos() / inten);
+        c += 1.0 / (a * a + b * b).sqrt().max(1e-4);
+    }
+    c /= 4.0;
+    let c = (1.17 - c.powf(1.4)).max(0.0);
+    c.powi(8).min(2.0)
 }

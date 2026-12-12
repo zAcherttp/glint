@@ -35,7 +35,7 @@ Look
 Content
 - [x] `lava` (metaball lamp), `neon` (rainy street, reflections), `monolith` (fog, god rays),
       `clockwork` (spoked gears)
-- [ ] `koi` (pond, caustics)
+- [x] `koi` (pond, caustics)
 - [x] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
 - [ ] GLB loader (meshes, PBR factors), then textures (PNG inflate)
 

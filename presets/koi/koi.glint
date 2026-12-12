@@ -1,0 +1,184 @@
+# Koi: looking down into a shallow pond. Caustics ripple over the stones, two koi circle under
+# lily pads, petals drift down. The fish ride invisible pivots that spin, so they always face
+# the way they swim.
+
+[preset]
+name        = "koi"
+author      = "glint"
+description = "Koi circling in a sunlit pond, caustics on the stones."
+version     = 1
+
+[render]
+mode            = half
+fps             = 30
+scale           = auto
+exposure        = 1.0
+tonemap         = agx
+bloom           = 0.25
+bloom_threshold = 1.4
+ao              = 1.0
+ao_radius       = 0.2
+gi              = 0.6
+contrast        = 1.08
+saturation      = 1.1
+vignette        = 0.6
+
+[environment]
+background  = #04100f
+sky_top     = #6fa9a4
+sky_horizon = #2c5552
+ground      = #0a1a18
+ambient     = 0.3
+
+[camera]
+fov      = 42
+eye      = 0.15 2.3 0.95
+eye.anim = sine(0.025, 0.25 0 0.15)
+target   = 0 0 0
+
+[material stones]
+base      = #1f2c27
+roughness = 0.9
+pattern   = caustics(1.8, 0.5, #d8fff2 * 0.8)
+
+[material koi_a]
+base      = #f2eee6
+roughness = 0.35
+pattern   = spots(0.07, 0.5, #ff5a14)
+
+[material koi_b]
+base      = #ffae2a
+roughness = 0.3
+pattern   = spots(0.08, 0.3, #fff6ea)
+
+[material fin]
+base      = #ffe6d0
+roughness = 0.5
+
+[material pad]
+base      = #2f6b2a
+roughness = 0.55
+pattern   = noise(0.08, 0.25)
+
+[material none]
+base = #000000
+
+[mesh floor]
+geometry    = plane(12, 12)
+material    = stones
+cast_shadow = off
+
+# --- koi A: big circle, clockwise ---
+[mesh pivot_a]
+geometry      = box(0.01, 0.01, 0.01)
+material      = none
+visible       = off
+rotation.anim = spin(0.045, 0 1 0)
+
+[mesh koi_a]
+geometry      = lathe([0 -0.26, 0.025 -0.2, 0.055 -0.1, 0.07 0.0, 0.065 0.1, 0.045 0.17, 0.015 0.21, 0 0.22], 20)
+material      = koi_a
+parent        = pivot_a
+position      = 0.75 0.32 0
+rotation      = -90 0 0
+rotation.anim = sine(0.9, 0 0 7)
+scale         = 1.5 1.5 1.05
+
+[mesh tail_a]
+geometry      = extrude([0 0, -0.085 -0.15, 0 -0.115, 0.085 -0.15], 0.006)
+material      = fin
+parent        = koi_a
+position      = 0 -0.2 0
+rotation.anim = sine(0.9, 0 0 18)
+
+[mesh fin_a1]
+geometry = extrude([0 0, 0.1 -0.06, 0.07 -0.1], 0.005)
+material = fin
+parent   = koi_a
+position = 0.05 0.07 0
+
+[mesh fin_a2]
+geometry = extrude([0 0, -0.1 -0.06, -0.07 -0.1], 0.005)
+material = fin
+parent   = koi_a
+position = -0.05 0.07 0
+
+# --- koi B: smaller circle, the other way, a little deeper ---
+[mesh pivot_b]
+geometry      = box(0.01, 0.01, 0.01)
+material      = none
+visible       = off
+position      = -0.35 0 0.25
+rotation.anim = spin(-0.07, 0 1 0)
+
+[mesh koi_b]
+geometry      = lathe([0 -0.2, 0.02 -0.16, 0.045 -0.08, 0.058 0.0, 0.053 0.08, 0.036 0.14, 0.012 0.17, 0 0.18], 20)
+material      = koi_b
+parent        = pivot_b
+position      = 0.45 0.26 0
+rotation      = 90 0 0
+rotation.anim = sine(1.1, 0 0 8)
+scale         = 1.5 1.5 1.05
+
+[mesh tail_b]
+geometry      = extrude([0 0, -0.07 -0.12, 0 -0.095, 0.07 -0.12], 0.005)
+material      = fin
+parent        = koi_b
+position      = 0 -0.16 0
+rotation.anim = sine(1.1, 0 0 20)
+
+[mesh fin_b1]
+geometry = extrude([0 0, 0.08 -0.05, 0.055 -0.08], 0.005)
+material = fin
+parent   = koi_b
+position = 0.04 0.06 0
+
+[mesh fin_b2]
+geometry = extrude([0 0, -0.08 -0.05, -0.055 -0.08], 0.005)
+material = fin
+parent   = koi_b
+position = -0.04 0.06 0
+
+# --- lily pads on the surface ---
+[mesh pad_1]
+geometry      = cylinder(0.32, 0.012, 28)
+material      = pad
+position      = -0.9 0.55 -0.5
+position.anim = drift(0.03, 0.05)
+
+[mesh pad_2]
+geometry      = cylinder(0.22, 0.012, 24)
+material      = pad
+position      = 1.05 0.55 0.6
+position.anim = drift(0.025, 0.05)
+
+[mesh pad_3]
+geometry      = cylinder(0.16, 0.012, 20)
+material      = pad
+position      = 0.55 0.55 -0.95
+position.anim = drift(0.035, 0.04)
+
+[light sun]
+type      = directional
+direction = -0.6 -1 -0.5
+color     = #fff1d6
+intensity = 4.0
+shadow    = on
+
+[light sky]
+type      = directional
+direction = 0.3 -0.6 0.5
+color     = #7fd0c8
+intensity = 0.35
+
+[particles petals]
+emitter     = box(0 1.6 0, 1.6 0.1 1.2)
+rate        = 2
+life        = 4
+velocity    = 0.05 -0.35 0.02
+spread      = 0.08
+gravity     = 0 0 0
+drag        = 0.2
+size        = 1
+color_start = #ffc2d6 * 1.4
+color_end   = #ff9fbf * 0.6
