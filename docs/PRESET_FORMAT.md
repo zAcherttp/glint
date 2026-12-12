@@ -40,7 +40,9 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 `name`, `author`, `description`, `version`.
 
 ### `[render]`
-`mode` (half|quad|braille|halftone|ascii), `color` (truecolor|256|16), `fps`, `scale` (auto or number),
+`mode` (half|quad|braille|halftone|ascii), `ramp` (ascii mode's characters, darkest first: `standard`
+` .,:;i1tfLCG08@`, `short` ` .:-=+*#%@`, `long` (the classic 70-step ramp), `blocks` ` ░▒▓█` (needs a UTF-8
+terminal), or any quoted string such as `" .oO@"`), `color` (truecolor|256|16), `fps`, `scale` (auto or number),
 `exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),
 `ao_radius`, `gi` (strength, 0=off), `ssr` (screen-space reflection strength, 0=off; surfaces with
 roughness under ~0.6 reflect what is on screen), `ssr_dist` (max reflection ray length), `contact_shadows` (screen-space contact shadow ray length in world units, 0 = off; adds the small crevice and seating shadows the shadow map blurs away), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,

@@ -240,18 +240,18 @@ impl Glypher {
                         }
                     }
                     Mode::Ascii => {
-                        const RAMP: &[u8] = b" .,:;i1tfLCG08@";
+                        let ramp = &cfg.ramp;
                         let c = sample(cx, cy);
                         let l = ((c.luma() - bg.luma()) / (1.0 - bg.luma())).clamp(0.0, 1.0);
-                        let k = ((l.powf(0.8) + (dith(cx, cy) - 0.5) / RAMP.len() as f32) * (RAMP.len() - 1) as f32)
+                        let k = ((l.powf(0.8) + (dith(cx, cy) - 0.5) / ramp.len() as f32) * (ramp.len() - 1) as f32)
                             .round()
-                            .clamp(0.0, (RAMP.len() - 1) as f32) as usize;
-                        if k == 0 {
+                            .clamp(0.0, (ramp.len() - 1) as f32) as usize;
+                        if ramp[k] == ' ' {
                             Cell { ch: ' ', fg: bg8, bg: bg8 }
                         } else {
                             let ml = c.max_c().max(1e-4);
                             let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, l).max(0.4), depth, 0.5);
-                            Cell { ch: RAMP[k] as char, fg, bg: bg8 }
+                            Cell { ch: ramp[k], fg, bg: bg8 }
                         }
                     }
                 };
@@ -356,4 +356,43 @@ fn fit_braille(px: &[V3; 8]) -> (u8, V3, V3) {
         return (0, mean, mean);
     }
     (bits, hi, lo)
+}
+
+/// The default ASCII ramp.
+pub const RAMP_STANDARD: &str = " .,:;i1tfLCG08@";
+/// Ten steps, clean and fast.
+pub const RAMP_SHORT: &str = " .:-=+*#%@";
+/// The classic 70-step ramp (Paul Bourke), darkest first.
+pub const RAMP_LONG: &str = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+/// Unicode shade blocks.
+pub const RAMP_BLOCKS: &str = " ░▒▓█";
+
+/// An ASCII ramp by name: `standard`, `short`, `long` or `blocks`; anything else is `standard`.
+pub fn ramp(name: &str) -> Vec<char> {
+    match name {
+        "short" => RAMP_SHORT,
+        "long" => RAMP_LONG,
+        "blocks" => RAMP_BLOCKS,
+        _ => RAMP_STANDARD,
+    }
+    .chars()
+    .collect()
+}
+
+/// A literal ramp (darkest first): at least two printable characters, else `None`.
+pub fn ramp_literal(s: &str) -> Option<Vec<char>> {
+    (s.chars().count() >= 2 && !s.chars().any(char::is_control)).then(|| s.chars().collect())
+}
+
+/// Rough ink coverage (0..1) of a character in a terminal font, for previews: shade blocks exactly, other
+/// characters by their place in the 70-step ramp.
+pub fn ink(ch: char) -> f32 {
+    match ch {
+        ' ' => 0.0,
+        '░' => 0.25,
+        '▒' => 0.5,
+        '▓' => 0.75,
+        '█' => 1.0,
+        c => RAMP_LONG.chars().position(|r| r == c).map_or(0.45, |i| 0.08 + 0.5 * i as f32 / 69.0),
+    }
 }

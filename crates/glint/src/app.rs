@@ -341,6 +341,20 @@ pub fn preview_rgb_sized(cells: &[Cell], cols: usize, rows: usize, CW: usize, CH
                         }
                     }
                 }
+            } else if c.ch != ' ' {
+                // no bitmap: an ordered stipple with the character's ink coverage (shade blocks, long ramp)
+                const B4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+                let cov = crate::glyph::ink(c.ch);
+                let solid = cov >= 0.99;
+                let (x0, y0, x1, y1) = if solid { (0, 0, CW, CH) } else { (CW / 8, CH / 8, CW - CW / 8, CH - CH / 8) };
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let (px, py) = (x * 4 / CW.max(1), y * 8 / CH.max(1));
+                        if (B4[py % 4][px % 4] as f32 + 0.5) / 16.0 < cov {
+                            put(cx * CW + x, cy * CH + y, c.fg);
+                        }
+                    }
+                }
             }
         }
     }

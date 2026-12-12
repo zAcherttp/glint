@@ -424,6 +424,8 @@ pub struct RenderCfg {
     pub vignette: f32,
     pub grain: f32,
     pub levels: f32,
+    /// ASCII-mode characters, darkest (usually a space) to brightest
+    pub ramp: Vec<char>,
 }
 
 #[derive(Clone, Debug)]
@@ -601,6 +603,11 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         vignette: r.f("vignette", 0.2),
         grain: r.f("grain", 0.0),
         levels: r.f("levels", 0.0),
+        ramp: match r.get("ramp") {
+            Some(crate::glintfile::Val::Str(s)) => crate::glyph::ramp_literal(s),
+            _ => None,
+        }
+        .unwrap_or_else(|| crate::glyph::ramp(r.w("ramp", "standard"))),
     };
 
     let bg = e.c("background", V3::splat(0.003));

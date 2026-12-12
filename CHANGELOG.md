@@ -23,6 +23,7 @@
 - Split-tone colour grade: `tint_shadows`, `tint_mids`, `tint_highlights`.
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.
 - Screen-space contact shadows (`contact_shadows`), on in clockwork.
+- ASCII ramps: `ramp = standard|short|long|blocks` or any quoted string; previews draw unknown glyphs as stipples.
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
 - glTF normal maps (`normalTexture` with `scale`); tangents derived from UVs, applied in the G-buffer pass.
