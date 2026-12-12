@@ -48,6 +48,8 @@
   `Scene::eval_into`, flat counting-sort binning, cached thread count (an env lookup per pass allocated).
   Asserted by `tests/alloc_count.rs` for every preset. End to end at 240x70 since this pass began:
   orbs 9.1 -> 4.8 ms, planet 6.1 -> 3.8, koi 7.1 -> 4.6, neon 7.1 -> 4.6, clockwork 8.4 -> 5.5.
+- Terminal output on its own thread: rendering overlaps the terminal draining a frame (one frame queued at
+  most). Value noise computes its shared corner hashes once (16 hash calls instead of 32, bit-identical).
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.

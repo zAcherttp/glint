@@ -53,6 +53,76 @@ mod live {
     use std::io::{self, Write};
     use std::time::Duration;
 
+    /// Terminal output on its own thread: the frame loop hands over the encoded bytes and goes on rendering
+    /// while the terminal drains them (a busy frame is 100-200 KB, which a terminal can take milliseconds to
+    /// accept). At most one frame waits in the queue, so latency stays one frame, and the byte buffers are
+    /// recycled, so the steady state does not allocate.
+    struct Writer {
+        tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+        back: std::sync::mpsc::Receiver<Vec<u8>>,
+        spare: Vec<Vec<u8>>,
+        broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Writer {
+        fn new() -> Writer {
+            Writer::spawn(io::stdout)
+        }
+
+        /// A writer thread over the sink `make` creates on that thread.
+        fn spawn<W: Write>(make: impl FnOnce() -> W + Send + 'static) -> Writer {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+            let (btx, back) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+            let broken = std::sync::Arc::new(AtomicBool::new(false));
+            let flag = broken.clone();
+            let handle = std::thread::Builder::new()
+                .name("glint-out".into())
+                .spawn(move || {
+                    let mut out = make();
+                    for buf in rx {
+                        if out.write_all(&buf).and_then(|_| out.flush()).is_err() {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                        let _ = btx.try_send(buf);
+                    }
+                })
+                .ok();
+            Writer { tx: Some(tx), back, spare: Vec::new(), broken, handle }
+        }
+
+        /// Queue `bytes` for the terminal; blocks only while an earlier frame is still waiting. False once
+        /// the terminal is gone.
+        fn send(&mut self, bytes: &[u8]) -> bool {
+            while let Ok(b) = self.back.try_recv() {
+                self.spare.push(b);
+            }
+            let mut buf = self.spare.pop().unwrap_or_default();
+            buf.clear();
+            buf.extend_from_slice(bytes);
+            let ok = match (&self.tx, &self.handle) {
+                (Some(tx), Some(_)) => tx.send(buf).is_ok(),
+                _ => io::stdout().write_all(&buf).and_then(|_| io::stdout().flush()).is_ok(),
+            };
+            ok && !self.broken.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        /// Flush everything queued and stop the thread.
+        fn finish(&mut self) {
+            self.tx = None;
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            self.finish();
+        }
+    }
+
     struct TermGuard;
     impl Drop for TermGuard {
         fn drop(&mut self) {
@@ -86,6 +156,8 @@ mod live {
         if opts.mouse {
             execute!(out, event::EnableMouseCapture).map_err(|e| e.to_string())?;
         }
+        drop(out); // the writer thread owns stdout from here on
+        let mut writer = Writer::new();
 
         let term_size = || -> (usize, usize) {
             opts.size.unwrap_or_else(|| terminal::size().map(|(c, r)| (c as usize, r as usize)).unwrap_or((100, 30)))
@@ -139,7 +211,7 @@ mod live {
             if resized {
                 (cols, rows) = term_size();
                 presenter = Presenter::new(cols, rows);
-                let _ = execute!(out, terminal::Clear(terminal::ClearType::All));
+                writer.send(b"\x1b[2J");
             }
 
             let dt = frame_start.duration_since(last).as_secs_f32();
@@ -224,7 +296,7 @@ mod live {
             };
             bytes_avg = bytes_avg * 0.9 + bytes.len() as f32 * 0.1;
             still = if bytes.is_empty() { still.saturating_add(1) } else { 0 };
-            if out.write_all(bytes.as_bytes()).and_then(|_| out.flush()).is_err() {
+            if !bytes.is_empty() && !writer.send(bytes.as_bytes()) {
                 break;
             }
             kitty_used |= scene.render.mode == Mode::Kitty;
@@ -268,9 +340,45 @@ mod live {
         }
         if kitty_used {
             // drop the kitty image so it does not outlive the screensaver
-            let _ = out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+            writer.send(b"\x1b_Ga=d,d=A,q=2\x1b\\");
         }
+        writer.finish();
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::{Arc, Mutex};
+
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_micros(200)); // a slow terminal
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn writer_keeps_order_and_flushes_on_finish() {
+            let sink = Arc::new(Mutex::new(Vec::new()));
+            let s2 = sink.clone();
+            let mut w = Writer::spawn(move || Shared(s2));
+            let mut want = Vec::new();
+            for k in 0..200u32 {
+                let frame = format!("frame {k};").repeat(1 + (k % 7) as usize);
+                assert!(w.send(frame.as_bytes()));
+                want.extend_from_slice(frame.as_bytes());
+            }
+            w.finish();
+            assert_eq!(*sink.lock().unwrap(), want);
+            // buffers came back for reuse instead of piling up
+            assert!(w.spare.len() <= 6, "{} spare buffers", w.spare.len());
+        }
     }
 }
 

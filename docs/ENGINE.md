@@ -207,7 +207,9 @@ Colour depth profiles: `truecolor`, `256` (6x6x6 cube + greys, dithered), `16`.
 - Numbers are copied from a precomputed 0-255 digit table (no formatting machinery on the hot path).
 - Cursor moves only when a run is skipped: relative `CSI n C` on the same row, absolute `CSI y;x H` otherwise.
 - Wrap in synchronized output `ESC[?2026h ... ESC[?2026l` so the frame never tears.
-- One buffered `write()` per frame; nothing at all when no cell changed. Frame pacing waits on terminal input
+- One buffered `write()` per frame, on a dedicated writer thread: the loop hands the bytes over (at most one
+  frame queued, buffers recycled) and renders the next frame while the terminal drains this one; nothing at
+  all when no cell changed. Frame pacing waits on terminal input
   (`poll` with the remaining frame time) so a key exits at once; a still image drops to 2 fps.
 - Startup: alt screen `ESC[?1049h`, hide cursor `ESC[?25l`. Exit restores both, also on panic and Ctrl+C.
 

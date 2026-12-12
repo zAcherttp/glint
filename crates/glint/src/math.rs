@@ -410,16 +410,19 @@ pub fn noise3(p: V3) -> f32 {
     let (fx, fy, fz) = (p.x - ix, p.y - iy, p.z - iz);
     let s = |t: f32| t * t * (3.0 - 2.0 * t);
     let (ux, uy, uz) = (s(fx), s(fy), s(fz));
-    let h = |dx: i32, dy: i32, dz: i32| {
-        let a = (ix as i32 + dx) as u32;
-        let b = (iy as i32 + dy) as u32;
-        let c = (iz as i32 + dz) as u32;
-        u01(hash2(hash2(a, b), c))
-    };
+    // hash2(hash2(a, b), c) per corner, with the shared inner hashes computed once: 16 `hash` calls instead
+    // of 32, bit-identical results
+    const K: u32 = 0x9e37_79b9;
+    let (a0, b0, c0) = (ix as i32 as u32, iy as i32 as u32, iz as i32 as u32);
+    let (hb0, hb1) = (hash(b0).wrapping_add(K), hash(b0.wrapping_add(1)).wrapping_add(K));
+    let (hc0, hc1) = (hash(c0).wrapping_add(K), hash(c0.wrapping_add(1)).wrapping_add(K));
+    let a1 = a0.wrapping_add(1);
+    let xy = [hash(a0 ^ hb0), hash(a1 ^ hb0), hash(a0 ^ hb1), hash(a1 ^ hb1)];
+    let h = |k: usize, hc: u32| u01(hash(xy[k] ^ hc));
     let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
     l(
-        l(l(h(0, 0, 0), h(1, 0, 0), ux), l(h(0, 1, 0), h(1, 1, 0), ux), uy),
-        l(l(h(0, 0, 1), h(1, 0, 1), ux), l(h(0, 1, 1), h(1, 1, 1), ux), uy),
+        l(l(h(0, hc0), h(1, hc0), ux), l(h(2, hc0), h(3, hc0), ux), uy),
+        l(l(h(0, hc1), h(1, hc1), ux), l(h(2, hc1), h(3, hc1), ux), uy),
         uz,
     )
 }
@@ -443,4 +446,35 @@ pub fn cosine_dir(n: V3, r1: f32, r2: f32) -> V3 {
     let phi = 2.0 * PI * r1;
     let r = r2.sqrt();
     (t * (r * phi.cos()) + b * (r * phi.sin()) + n * (1.0 - r2).max(0.0).sqrt()).norm()
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    /// The factored corner hashes must reproduce the original definition exactly.
+    #[test]
+    fn noise3_matches_reference() {
+        let reference = |p: V3| {
+            let (ix, iy, iz) = (p.x.floor(), p.y.floor(), p.z.floor());
+            let (fx, fy, fz) = (p.x - ix, p.y - iy, p.z - iz);
+            let s = |t: f32| t * t * (3.0 - 2.0 * t);
+            let (ux, uy, uz) = (s(fx), s(fy), s(fz));
+            let h = |dx: i32, dy: i32, dz: i32| {
+                let (a, b, c) = ((ix as i32 + dx) as u32, (iy as i32 + dy) as u32, (iz as i32 + dz) as u32);
+                u01(hash2(hash2(a, b), c))
+            };
+            let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            l(
+                l(l(h(0, 0, 0), h(1, 0, 0), ux), l(h(0, 1, 0), h(1, 1, 0), ux), uy),
+                l(l(h(0, 0, 1), h(1, 0, 1), ux), l(h(0, 1, 1), h(1, 1, 1), ux), uy),
+                uz,
+            )
+        };
+        let mut r = Rng(7);
+        for _ in 0..20_000 {
+            let p = v3(r.next() * 200.0 - 100.0, r.next() * 200.0 - 100.0, r.next() * 200.0 - 100.0);
+            assert_eq!(noise3(p).to_bits(), reference(p).to_bits(), "{p:?}");
+        }
+    }
 }
