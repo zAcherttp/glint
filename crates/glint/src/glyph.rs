@@ -1,7 +1,7 @@
 //! Display pixels -> terminal cells (glyph + fg + bg).
 
 use crate::math::{smoothstep, V3};
-use crate::scene::{ColorDepth, Mode, RenderCfg};
+use crate::scene::{ColorDepth, Dither, Mode, RenderCfg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -150,6 +150,12 @@ impl Glypher {
         };
         let depth = cfg.color;
         let bg8 = quant(bg, depth, 0.5);
+        // threshold for the brightness `levels` (and ASCII ramp) dither
+        let dith = |x: usize, y: usize| match cfg.dither {
+            Dither::Bayer => bayer(x, y),
+            Dither::Halftone => halftone(x, y, cfg.halftone_angle, cfg.halftone_cell),
+            Dither::None => 0.5,
+        };
         out.clear();
         out.reserve(self.cols * self.rows);
         for cy in 0..self.rows {
@@ -157,7 +163,7 @@ impl Glypher {
                 let cell = match cfg.mode {
                     Mode::Half => {
                         let (t, b) = (sample(cx, cy * 2), sample(cx, cy * 2 + 1));
-                        let (dt, db) = (bayer(cx, cy * 2), bayer(cx, cy * 2 + 1));
+                        let (dt, db) = (dith(cx, cy * 2), dith(cx, cy * 2 + 1));
                         let (t, b) = (posterize(t, bg, cfg.levels, dt), posterize(b, bg, cfg.levels, db));
                         let tq = quant(t, depth, dt);
                         let bq = quant(b, depth, db);
@@ -171,7 +177,7 @@ impl Glypher {
                         let mut px = [V3::ZERO; 4];
                         for (k, p) in px.iter_mut().enumerate() {
                             let (x, y) = (cx * 2 + (k & 1), cy * 2 + (k >> 1));
-                            *p = posterize(sample(x, y), bg, cfg.levels, bayer(x, y));
+                            *p = posterize(sample(x, y), bg, cfg.levels, dith(x, y));
                         }
                         let (mask, fg, bgc) = fit_quad(&px);
                         let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
@@ -187,7 +193,7 @@ impl Glypher {
                         let mut px = [V3::ZERO; 8];
                         for (k, p) in px.iter_mut().enumerate() {
                             let (x, y) = (cx * 2 + (k & 1), cy * 4 + (k >> 1));
-                            *p = posterize(sample(x, y), bg, cfg.levels, bayer(x, y));
+                            *p = posterize(sample(x, y), bg, cfg.levels, dith(x, y));
                         }
                         let (bits, fg, bgc) = fit_braille(&px);
                         let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
@@ -237,7 +243,7 @@ impl Glypher {
                         const RAMP: &[u8] = b" .,:;i1tfLCG08@";
                         let c = sample(cx, cy);
                         let l = ((c.luma() - bg.luma()) / (1.0 - bg.luma())).clamp(0.0, 1.0);
-                        let k = ((l.powf(0.8) + (bayer(cx, cy) - 0.5) / RAMP.len() as f32) * (RAMP.len() - 1) as f32)
+                        let k = ((l.powf(0.8) + (dith(cx, cy) - 0.5) / RAMP.len() as f32) * (RAMP.len() - 1) as f32)
                             .round()
                             .clamp(0.0, (RAMP.len() - 1) as f32) as usize;
                         if k == 0 {

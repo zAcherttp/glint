@@ -143,7 +143,8 @@ undo in reverse order. Presets with a fixed `scale` skip it. The glyph stage ups
 | `halftone` | 2x4 | braille with a 45 degree clustered-dot screen threshold, which gives printed halftone dots |
 | `ascii` | 1x1 | luminance ramp, coloured fg |
 
-Dither: 8x8 Bayer (stable over time, so the diff stays small) or the halftone screen.
+Dither (`dither`, for the `levels` posterize and the ASCII ramp): 4x4 Bayer (stable over time, so the diff stays
+small), the rotated clustered-dot halftone screen (`halftone_angle`, `halftone_cell`), or none.
 Colour depth profiles: `truecolor`, `256` (6x6x6 cube + greys, dithered), `16`.
 
 ### 3.12 Present

@@ -44,7 +44,7 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 `exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),
 `ao_radius`, `gi` (strength, 0=off), `ssr` (screen-space reflection strength, 0=off; surfaces with
 roughness under ~0.6 reflect what is on screen), `ssr_dist` (max reflection ray length), `contact_shadows` (screen-space contact shadow ray length in world units, 0 = off; adds the small crevice and seating shadows the shadow map blurs away), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,
-`lift`, `gain`, `tint_shadows` / `tint_mids` / `tint_highlights` (split-tone colour grade: colours that multiply the image, weighted by display brightness; white = neutral, e.g. teal shadows `#7fb0c8` with warm highlights `#ffe6c8`), `dither` (bayer|halftone|none), `halftone_angle`, `halftone_cell`.
+`lift`, `gain`, `tint_shadows` / `tint_mids` / `tint_highlights` (split-tone colour grade: colours that multiply the image, weighted by display brightness; white = neutral, e.g. teal shadows `#7fb0c8` with warm highlights `#ffe6c8`), `dither` (bayer|halftone|none: the threshold pattern for `levels` and the ASCII ramp), `halftone_angle`, `halftone_cell` (the halftone screen, also used by `halftone` mode).
 
 ### `[environment]`
 `background` (colour), `sky_top`, `sky_horizon`, `ground` (colours for the SH ambient),
