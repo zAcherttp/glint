@@ -1,11 +1,11 @@
 //! glTF 2.0 geometry loader (`.glb`, or `.gltf` with an external or base64 buffer). Dependency-free.
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
-//! (matrix or TRS) applied. Materials, textures, skins and animation are ignored: the preset assigns
-//! the material, as with OBJ.
+//! (matrix or TRS) applied. Materials come along as plain PBR factors (`Geo::parts`, one part index per
+//! triangle), used when the preset names no material. Textures, skins and animation are ignored.
 
-use crate::geo::Geo;
-use crate::math::{v3, Mat4};
+use crate::geo::{Geo, Part};
+use crate::math::{v3, Mat4, V3};
 use std::path::Path;
 
 // ---------- minimal JSON ----------
@@ -344,7 +344,7 @@ fn node_matrix(n: &Json) -> Mat4 {
     Mat4::translate(v3(t[0], t[1], t[2])).mul(&rot).mul(&Mat4::scale(v3(s[0], s[1], s[2])))
 }
 
-fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo) -> Result<(), String> {
+fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo, default_part: u16) -> Result<(), String> {
     for p in mesh.get("primitives").map(Json::arr).unwrap_or(&[]) {
         if p.get("mode").and_then(Json::idx).unwrap_or(4) != 4 {
             continue; // points, lines, strips: skip
@@ -361,6 +361,7 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo) -> Result<(), String>
             Some(ia) => doc.indices(ia)?,
             None => (0..nv as u32).collect(),
         };
+        let part = p.get("material").and_then(Json::idx).map_or(default_part, |i| i.min(default_part as usize) as u16);
         let at = |v: &[f32], i: usize| v3(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]);
         for t in idx.chunks_exact(3) {
             let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -374,12 +375,13 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo) -> Result<(), String>
             g.push_vert(pb, n(b));
             g.push_vert(pc, n(c));
             g.push_tri(i0, i0 + 1, i0 + 2);
+            g.part.push(part);
         }
     }
     Ok(())
 }
 
-fn walk(doc: &Doc, node: usize, parent: &Mat4, g: &mut Geo, depth: usize) -> Result<(), String> {
+fn walk(doc: &Doc, node: usize, parent: &Mat4, g: &mut Geo, depth: usize, dp: u16) -> Result<(), String> {
     if depth > 64 {
         return Err("gltf: node hierarchy too deep (cycle?)".into());
     }
@@ -387,11 +389,11 @@ fn walk(doc: &Doc, node: usize, parent: &Mat4, g: &mut Geo, depth: usize) -> Res
     let m = parent.mul(&node_matrix(n));
     if let Some(mi) = n.get("mesh").and_then(Json::idx) {
         let mesh = doc.json.get("meshes").and_then(|x| x.at(mi)).ok_or("gltf: bad mesh index")?;
-        add_mesh(doc, mesh, &m, g)?;
+        add_mesh(doc, mesh, &m, g, dp)?;
     }
     for c in n.get("children").map(Json::arr).unwrap_or(&[]) {
         if let Some(ci) = c.idx() {
-            walk(doc, ci, &m, g, depth + 1)?;
+            walk(doc, ci, &m, g, depth + 1, dp)?;
         }
     }
     Ok(())
@@ -417,7 +419,8 @@ pub fn load(path: &Path) -> Result<Geo, String> {
         });
     }
     let doc = Doc { json, buffers };
-    let mut g = Geo::default();
+    let mut g = Geo { parts: materials(&doc.json), ..Geo::default() };
+    let dp = g.parts.len() as u16; // primitives without a material
     let scene = doc.json.get("scene").and_then(Json::idx).unwrap_or(0);
     let roots: Vec<usize> = match doc.json.get("scenes").and_then(|s| s.at(scene)) {
         Some(s) => s.get("nodes").map(Json::arr).unwrap_or(&[]).iter().filter_map(Json::idx).collect(),
@@ -426,17 +429,57 @@ pub fn load(path: &Path) -> Result<Geo, String> {
     if roots.is_empty() {
         // no scene graph: every mesh at the origin
         for mesh in doc.json.get("meshes").map(Json::arr).unwrap_or(&[]) {
-            add_mesh(&doc, mesh, &Mat4::IDENTITY, &mut g)?;
+            add_mesh(&doc, mesh, &Mat4::IDENTITY, &mut g, dp)?;
         }
     } else {
         for r in roots {
-            walk(&doc, r, &Mat4::IDENTITY, &mut g, 0)?;
+            walk(&doc, r, &Mat4::IDENTITY, &mut g, 0, dp)?;
         }
     }
     if g.tri.is_empty() {
         return Err(format!("{}: no triangles", path.display()));
     }
+    if g.parts.is_empty() {
+        g.part.clear(); // no materials in the file: the preset's material applies
+    } else if g.part.contains(&dp) {
+        g.parts.push(Part {
+            name: "default".into(),
+            base: V3::splat(0.6),
+            metallic: 0.0,
+            roughness: 0.6,
+            emissive: V3::ZERO,
+        });
+    }
     Ok(g.finish())
+}
+
+/// glTF materials as plain PBR factors (textures are ignored). Missing factors take the spec defaults.
+fn materials(json: &Json) -> Vec<Part> {
+    let list = json.get("materials").map(Json::arr).unwrap_or(&[]);
+    list.iter()
+        .take(u16::MAX as usize - 1)
+        .enumerate()
+        .map(|(i, m)| {
+            let pbr = m.get("pbrMetallicRoughness");
+            let f = |k: &str, d: f32| pbr.and_then(|p| p.get(k)).and_then(Json::num).map_or(d, |x| x as f32);
+            let c = pbr.and_then(|p| p.get("baseColorFactor")).map(Json::nums).unwrap_or_default();
+            let e = m.get("emissiveFactor").map(Json::nums).unwrap_or_default();
+            let strength = m
+                .get("extensions")
+                .and_then(|x| x.get("KHR_materials_emissive_strength"))
+                .and_then(|x| x.get("emissiveStrength"))
+                .and_then(Json::num)
+                .unwrap_or(1.0) as f32;
+            let v = |a: &[f32], d: f32| if a.len() >= 3 { v3(a[0], a[1], a[2]) } else { V3::splat(d) };
+            Part {
+                name: m.get("name").and_then(Json::str).map_or_else(|| format!("material{i}"), str::to_string),
+                base: v(&c, 1.0),
+                metallic: f("metallicFactor", 1.0).clamp(0.0, 1.0),
+                roughness: f("roughnessFactor", 1.0).clamp(0.0, 1.0),
+                emissive: v(&e, 0.0) * strength,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -472,7 +515,9 @@ mod tests {
         let json = format!(
             r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
             "nodes":[{{"children":[1],"translation":[0,0,5]}},{{"mesh":0,"scale":[2,2,2]}}],
-            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],
+            "materials":[{{"name":"red","pbrMetallicRoughness":{{"baseColorFactor":[0.8,0.1,0.1,1],"roughnessFactor":0.3}},
+                           "emissiveFactor":[1,0.5,0],"extensions":{{"KHR_materials_emissive_strength":{{"emissiveStrength":2}}}}}}],
             "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},
                          {{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}}],
             "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":6}}],
@@ -502,5 +547,12 @@ mod tests {
         assert!((g.pos[2] - v3(0.0, 2.0, 5.0)).len() < 1e-5);
         // flat normal of a CCW triangle in the XY plane points +Z
         assert!(g.nrm[0].z > 0.99);
+        // material factors, spec defaults (metallic 1) and the emissive strength extension
+        assert_eq!(g.part, vec![0]);
+        assert_eq!(g.parts.len(), 1, "no default part when every primitive has a material");
+        let p = &g.parts[0];
+        assert_eq!(p.name, "red");
+        assert!((p.base - v3(0.8, 0.1, 0.1)).len() < 1e-6 && p.metallic == 1.0 && (p.roughness - 0.3).abs() < 1e-6);
+        assert!((p.emissive - v3(2.0, 1.0, 0.0)).len() < 1e-6);
     }
 }

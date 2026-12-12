@@ -12,6 +12,20 @@ pub struct Geo {
     pub center: V3,
     pub radius: f32,
     pub area: f32,
+    /// per-triangle part index into `parts` (empty = one material for the whole mesh)
+    pub part: Vec<u16>,
+    /// materials that came with a model file (glTF); a mesh section without `material` uses them
+    pub parts: Vec<Part>,
+}
+
+/// A material carried by a model file: plain PBR factors, no textures.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub name: String,
+    pub base: V3,
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: V3,
 }
 
 impl Geo {

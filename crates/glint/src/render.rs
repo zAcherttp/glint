@@ -612,8 +612,9 @@ fn raster_gbuf(
         wn.clear();
         wp.extend(geo.pos.iter().map(|p| m.point(*p)));
         wn.extend(geo.nrm.iter().map(|n| m.normal(*n)));
-        let mat = node.material as u16;
-        for t in &geo.tri {
+        let parts = !node.part_mats.is_empty() && geo.part.len() == geo.tri.len();
+        for (ti, t) in geo.tri.iter().enumerate() {
+            let mat = if parts { node.part_mats[geo.part[ti] as usize] } else { node.material } as u16;
             let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k] };
             let tri = [mk(t[0] as usize), mk(t[1] as usize), mk(t[2] as usize)];
             if tri.iter().all(|v| v.c[3] < near) {

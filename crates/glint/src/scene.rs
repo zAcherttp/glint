@@ -212,6 +212,8 @@ pub struct Node {
     pub scale: Track,
     pub geo: usize,
     pub material: usize,
+    /// scene material per model part (glTF materials); empty = `material` for every triangle
+    pub part_mats: Vec<usize>,
     pub visible: bool,
     pub cast_shadow: bool,
 }
@@ -565,13 +567,31 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                         geo::cube(0.1, 0.1, 0.1)
                     }
                 };
-                let material = match s.get("material").and_then(Val::word) {
+                let mut material = match s.get("material").and_then(Val::word) {
                     Some(n) => *mat_ix.get(n).unwrap_or_else(|| {
                         warn.push(format!("[mesh {}] unknown material `{n}`", s.name));
                         &0
                     }),
                     None => 0,
                 };
+                // a model's own materials apply unless the section names one
+                let mut part_mats = Vec::new();
+                if s.get("material").is_none() {
+                    for p in &g.parts {
+                        part_mats.push(materials.len());
+                        materials.push(Material {
+                            name: format!("{}:{}", s.name, p.name),
+                            base: p.base,
+                            metallic: p.metallic,
+                            roughness: p.roughness,
+                            emissive: p.emissive,
+                            ..Material::default_grey()
+                        });
+                    }
+                    if let Some(&m0) = part_mats.first() {
+                        material = m0;
+                    }
+                }
                 let parent = match s.get("parent").and_then(Val::word) {
                     Some(p) => {
                         let ix = node_ix.get(p).copied();
@@ -592,6 +612,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     scale: track(s, "scale", V3::ONE, seed.wrapping_add(2), &mut warn),
                     geo: geos.len() - 1,
                     material,
+                    part_mats,
                     visible: s.b("visible", true),
                     cast_shadow: s.b("cast_shadow", true),
                 });
@@ -918,6 +939,7 @@ impl Scene {
             scale: Track::fixed(V3::ONE),
             geo: self.geos.len() - 1,
             material,
+            part_mats: Vec::new(),
             visible: true,
             cast_shadow: true,
         });

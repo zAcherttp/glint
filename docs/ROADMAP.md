@@ -39,7 +39,8 @@ Content
 - [x] `koi` (pond, caustics)
 - [x] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
 - [x] GLB / glTF loader (geometry, node transforms)
-- [ ] glTF PBR factors as materials, then textures (PNG inflate)
+- [x] glTF PBR factors as materials
+- [ ] glTF textures (needs PNG inflate)
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning
