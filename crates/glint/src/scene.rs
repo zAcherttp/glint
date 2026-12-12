@@ -430,6 +430,8 @@ pub struct RenderCfg {
     pub ramp: Vec<char>,
     /// shape mode: exponent that crushes a cell's darker circles relative to its brightest (1 = off)
     pub shape_contrast: f32,
+    /// shape mode: exponent for the directional step against light just outside the cell (1 = off)
+    pub shape_edges: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -614,6 +616,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         }
         .unwrap_or_else(|| crate::glyph::ramp(r.w("ramp", "standard"))),
         shape_contrast: r.f("shape_contrast", 2.0).clamp(1.0, 8.0),
+        shape_edges: r.f("shape_edges", 2.0).clamp(1.0, 8.0),
     };
 
     let bg = e.c("background", V3::splat(0.003));

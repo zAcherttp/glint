@@ -43,7 +43,8 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 `mode` (half|quad|braille|halftone|ascii|shape; `shape` is ASCII chosen by glyph shape: each cell is sampled
 in six staggered circles and gets the printable character whose own ink coverage in those circles is nearest, so
 edges come out as `_ / | ' -` rather than a blur; `shape_contrast` (default 2, 1 = off) crushes a cell's darker
-circles towards its brightest one first. After https://alexharri.com/blog/ascii-rendering), `ramp` (ascii mode's characters, darkest first: `standard`
+circles towards its brightest one, and `shape_edges` (default 2, 1 = off) first crushes a circle that has
+brighter light just outside the cell next to it, so glyphs hug edges. After https://alexharri.com/blog/ascii-rendering), `ramp` (ascii mode's characters, darkest first: `standard`
 ` .,:;i1tfLCG08@`, `short` ` .:-=+*#%@`, `long` (the classic 70-step ramp), `blocks` ` ░▒▓█` (needs a UTF-8
 terminal), or any quoted string such as `" .oO@"`), `color` (truecolor|256|16), `fps`, `scale` (auto or number),
 `exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),

@@ -283,12 +283,23 @@ impl Glypher {
                                 + atl(gx, gy + dy))
                                 * (1.0 / 6.0);
                         }
+                        // directional contrast: a circle next to brighter light just outside the cell is
+                        // crushed, so the glyph hugs the edge instead of straddling it
+                        if cfg.shape_edges > 1.0 {
+                            let ext: [f32; 10] = std::array::from_fn(|j| {
+                                let (u, w) = SHAPE_OUTER[j];
+                                atl((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0)
+                            });
+                            let e = cfg.shape_edges;
+                            for (k, x) in v.iter_mut().enumerate() {
+                                let mx = SHAPE_AFFECT[k].iter().fold(*x, |a, &j| a.max(ext[j as usize]));
+                                *x = crush(*x, mx, e);
+                            }
+                        }
                         let m = v.iter().fold(0.0f32, |a, &b| a.max(b));
                         if m > 1e-4 && cfg.shape_contrast > 1.0 {
-                            let e = cfg.shape_contrast;
                             for x in v.iter_mut() {
-                                let t = *x / m;
-                                *x = m * if e == 2.0 { t * t } else { t.powf(e) };
+                                *x = crush(*x, m, cfg.shape_contrast);
                             }
                         }
                         let ch = if m < 0.02 { ' ' } else { shape_cache.get(&v) };
@@ -494,5 +505,36 @@ impl ShapeCache {
         let q: [u32; 6] = std::array::from_fn(|k| ((v[k] * 32.0) as u32).min(31));
         let key = q.iter().fold(0u32, |a, &x| a << 5 | x);
         *self.map.entry(key).or_insert_with(|| shape_match(&std::array::from_fn(|k| (q[k] as f32 + 0.5) / 32.0)))
+    }
+}
+
+/// Shape mode's outer sampling points (cell units), just outside the cell: above, left, right and below.
+const SHAPE_OUTER: [(f32, f32); 10] = [
+    (0.27, -0.1),
+    (0.73, -0.15),
+    (-0.2, 0.25),
+    (1.2, 0.17),
+    (-0.2, 0.54),
+    (1.2, 0.46),
+    (-0.2, 0.83),
+    (1.2, 0.75),
+    (0.27, 1.15),
+    (0.73, 1.1),
+];
+
+/// Which outer points bear on each inner circle (the article's widened mapping).
+const SHAPE_AFFECT: [&[u8]; 6] = [&[0, 1, 2, 4], &[0, 1, 3, 5], &[2, 4, 6], &[3, 5, 7], &[4, 6, 8, 9], &[5, 7, 8, 9]];
+
+/// `m * (x / m)^e`: pull `x` down relative to the reference `m` (squares and cubes skip `powf`).
+#[inline]
+fn crush(x: f32, m: f32, e: f32) -> f32 {
+    if m <= 1e-4 {
+        return x;
+    }
+    let t = x / m;
+    m * match e {
+        2.0 => t * t,
+        3.0 => t * t * t,
+        _ => t.powf(e),
     }
 }

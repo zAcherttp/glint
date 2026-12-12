@@ -156,7 +156,9 @@ undo in reverse order. Presets with a fixed `scale` skip it. The glyph stage ups
 | `braille` | 2x4 | two-colour fit per cell (2-means on luma): dots carry the bright cluster, the cell background the dark one. Highest detail. |
 | `halftone` | 2x4 | braille with a 45 degree clustered-dot screen threshold, which gives printed halftone dots |
 | `ascii` | 1x1 | luminance ramp (`ramp`: standard, short, long, blocks or a literal), coloured fg |
-| `shape` | 2x3 | six staggered circles per cell (5 bilinear taps each) give a lightness vector; contrast `v = m·(v/m)^shape_contrast` with `m` the cell's max; nearest printable glyph by squared distance to its coverage vector (per-circle normalised over all glyphs; table in `shapes.rs`, from `tools/shape_table.py`) |
+| `shape` | 2x3 | six staggered circles per cell (5 bilinear taps each) give a lightness vector; directional step first: each circle against the max of itself and the outer points beside it (10 points just
+outside the cell; the article's widened mapping) with exponent `shape_edges`; then global contrast
+`v = m·(v/m)^shape_contrast` with `m` the cell's max; nearest printable glyph by squared distance to its coverage vector (per-circle normalised over all glyphs; table in `shapes.rs`, from `tools/shape_table.py`) |
 
 Dither (`dither`, for the `levels` posterize and the ASCII ramp): 4x4 Bayer (stable over time, so the diff stays
 small), the rotated clustered-dot halftone screen (`halftone_angle`, `halftone_cell`), or none.

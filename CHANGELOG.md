@@ -24,7 +24,7 @@
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.
 - Screen-space contact shadows (`contact_shadows`), on in clockwork.
 - `shape` mode: ASCII matched by glyph shape (six sampling circles per cell, coverage vectors measured from
-  Cascadia Mono, contrast enhancement), after Alex Harri's ASCII rendering article.
+  Cascadia Mono, directional and global contrast enhancement), after Alex Harri's ASCII rendering article.
 - ASCII ramps: `ramp = standard|short|long|blocks` or any quoted string; previews draw unknown glyphs as stipples.
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
