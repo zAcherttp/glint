@@ -160,6 +160,25 @@ impl Glypher {
         };
         let depth = cfg.color;
         let bg8 = quant(bg, depth, 0.5);
+        let mut shape_cache = ShapeCache::default();
+        // shape mode works on lightness: computed once per source pixel, then sampled as a scalar
+        let bl = bg.luma();
+        let lum: Vec<f32> = if cfg.mode == Mode::Shape {
+            src.iter().map(|c| ((c.luma() - bl) / (1.0 - bl)).clamp(0.0, 1.0).powf(0.8)).collect()
+        } else {
+            Vec::new()
+        };
+        let atl = |gx: f32, gy: f32| -> f32 {
+            let fx = (gx * sw as f32 / gw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+            let fy = (gy * sh as f32 / gh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+            let (x0, y0) = (fx as usize, fy as usize);
+            let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+            let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+            let (a, b) = (lum[y0 * sw + x0], lum[y0 * sw + x1]);
+            let (c, d) = (lum[y1 * sw + x0], lum[y1 * sw + x1]);
+            let top = a + (b - a) * tx;
+            top + (c + (d - c) * tx - top) * ty
+        };
         // threshold for the brightness `levels` (and ASCII ramp) dither
         let dith = |x: usize, y: usize| match cfg.dither {
             Dither::Bayer => bayer(x, y),
@@ -252,32 +271,31 @@ impl Glypher {
                     Mode::Shape => {
                         // after alexharri.com/blog/ascii-rendering: lightness in six staggered circles,
                         // contrast-enhanced, then the glyph whose coverage vector is nearest
-                        let (r, bl) = (crate::shapes::SHAPE_RADIUS * 0.55, bg.luma());
+                        let r = crate::shapes::SHAPE_RADIUS * 0.55;
+                        let (dx, dy) = (r * 2.0, r * 1.5);
                         let mut v = [0.0f32; 6];
-                        let mut sum = V3::ZERO;
                         for (k, &(u, w)) in crate::shapes::SHAPE_CIRCLES.iter().enumerate() {
                             let (gx, gy) = ((cx as f32 + u) * 2.0, (cy as f32 + w) * 3.0);
-                            let (dx, dy) = (r * 2.0, r * 1.5);
-                            let c = (at(gx, gy) * 2.0
-                                + at(gx - dx, gy)
-                                + at(gx + dx, gy)
-                                + at(gx, gy - dy)
-                                + at(gx, gy + dy))
+                            v[k] = (atl(gx, gy) * 2.0
+                                + atl(gx - dx, gy)
+                                + atl(gx + dx, gy)
+                                + atl(gx, gy - dy)
+                                + atl(gx, gy + dy))
                                 * (1.0 / 6.0);
-                            sum += c;
-                            v[k] = ((c.luma() - bl) / (1.0 - bl)).clamp(0.0, 1.0).powf(0.8);
                         }
                         let m = v.iter().fold(0.0f32, |a, &b| a.max(b));
                         if m > 1e-4 && cfg.shape_contrast > 1.0 {
+                            let e = cfg.shape_contrast;
                             for x in v.iter_mut() {
-                                *x = m * (*x / m).powf(cfg.shape_contrast);
+                                let t = *x / m;
+                                *x = m * if e == 2.0 { t * t } else { t.powf(e) };
                             }
                         }
-                        let ch = shape_match(&v);
+                        let ch = if m < 0.02 { ' ' } else { shape_cache.get(&v) };
                         if ch == ' ' {
                             Cell { ch: ' ', fg: bg8, bg: bg8 }
                         } else {
-                            let c = sum * (1.0 / 6.0);
+                            let c = at(cx as f32 * 2.0 + 1.0, cy as f32 * 3.0 + 1.5);
                             let ml = c.max_c().max(1e-4);
                             let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, m).max(0.4), depth, 0.5);
                             Cell { ch, fg, bg: bg8 }
@@ -462,4 +480,19 @@ pub fn shape_match(v: &[f32; 6]) -> char {
         }
     }
     best.0
+}
+
+/// Per-frame memo of [`shape_match`] on lightness quantised to 5 bits per circle (as in the article):
+/// neighbouring cells repeat the same few vectors, so most lookups skip the 95-glyph search.
+#[derive(Default)]
+struct ShapeCache {
+    map: std::collections::HashMap<u32, char>,
+}
+
+impl ShapeCache {
+    fn get(&mut self, v: &[f32; 6]) -> char {
+        let q: [u32; 6] = std::array::from_fn(|k| ((v[k] * 32.0) as u32).min(31));
+        let key = q.iter().fold(0u32, |a, &x| a << 5 | x);
+        *self.map.entry(key).or_insert_with(|| shape_match(&std::array::from_fn(|k| (q[k] as f32 + 0.5) / 32.0)))
+    }
 }
