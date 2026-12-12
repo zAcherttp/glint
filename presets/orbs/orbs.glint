@@ -7,6 +7,7 @@ description = "Three spheres and a wandering light orb on a matte floor."
 version     = 1
 
 [render]
+ssr       = 1
 mode      = half
 fps       = 30
 scale     = auto

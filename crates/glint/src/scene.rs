@@ -123,10 +123,37 @@ fn track1(sec: &Section, key: &str, d: f32, seed: u32, warn: &mut Vec<String>) -
 pub enum Pattern {
     None,
     Checker(f32),
-    Stripes { scale: f32, axis: usize },
-    Noise { scale: f32, amount: f32 },
-    Diamonds { scale: f32, color2: V3 },
-    WaveLine { axis: usize, freq: f32, amp: f32, width: f32, color2: V3, offset: f32 },
+    Stripes {
+        scale: f32,
+        axis: usize,
+    },
+    Noise {
+        scale: f32,
+        amount: f32,
+    },
+    Diamonds {
+        scale: f32,
+        color2: V3,
+    },
+    /// running-bond bricks on the object XY plane: brick width, height, mortar colour
+    Bricks {
+        w: f32,
+        h: f32,
+        mortar: V3,
+    },
+    /// wet patches: noise above a threshold turns smooth and darker (cover = wet fraction, 0..1)
+    Puddles {
+        scale: f32,
+        cover: f32,
+    },
+    WaveLine {
+        axis: usize,
+        freq: f32,
+        amp: f32,
+        width: f32,
+        color2: V3,
+        offset: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -220,6 +247,8 @@ pub struct ParticleCfg {
     pub gravity: V3,
     pub drag: f32,
     pub size: usize,
+    /// draw a streak back along the velocity, this many seconds long (0 = dots)
+    pub stretch: f32,
     pub c0: V3,
     pub c1: V3,
 }
@@ -268,6 +297,9 @@ pub struct RenderCfg {
     pub ao: f32,
     pub ao_radius: f32,
     pub gi: f32,
+    /// screen-space reflection strength (0 = off) and max ray length in world units
+    pub ssr: f32,
+    pub ssr_dist: f32,
     pub taa: bool,
     pub dither: Dither,
     pub halftone_angle: f32,
@@ -348,6 +380,8 @@ fn parse_pattern(v: &Val, warn: &mut Vec<String>) -> Pattern {
         "stripes" => Pattern::Stripes { scale: n(0, 0.1), axis: axis_of(a.get(1)) },
         "noise" => Pattern::Noise { scale: n(0, 0.1), amount: n(1, 0.3) },
         "diamonds" => Pattern::Diamonds { scale: n(0, 0.05), color2: c(1, V3::splat(0.2)) },
+        "puddles" => Pattern::Puddles { scale: n(0, 0.6), cover: n(1, 0.4) },
+        "bricks" => Pattern::Bricks { w: n(0, 0.24), h: n(1, 0.08), mortar: c(2, V3::splat(0.05)) },
         "wave_line" => Pattern::WaveLine {
             axis: axis_of(a.first()),
             freq: n(1, 8.0),
@@ -402,6 +436,8 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         ao: r.f("ao", 0.8),
         ao_radius: r.f("ao_radius", 0.3),
         gi: r.f("gi", 0.5),
+        ssr: r.f("ssr", 0.0),
+        ssr_dist: r.f("ssr_dist", 3.0),
         taa: r.b("taa", true),
         dither: match r.w("dither", "bayer") {
             "halftone" => Dither::Halftone,
@@ -560,6 +596,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     gravity: s.v("gravity", V3::ZERO),
                     drag: s.f("drag", 0.5),
                     size: s.f("size", 1.0).max(1.0) as usize,
+                    stretch: s.f("stretch", 0.0).max(0.0),
                     c0: s.c("color_start", V3::ONE),
                     c1: s.c("color_end", V3::ZERO),
                 });

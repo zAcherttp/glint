@@ -42,7 +42,8 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 ### `[render]`
 `mode` (half|quad|braille|halftone|ascii), `color` (truecolor|256|16), `fps`, `scale` (auto or number),
 `exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),
-`ao_radius`, `gi` (strength, 0=off), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,
+`ao_radius`, `gi` (strength, 0=off), `ssr` (screen-space reflection strength, 0=off; surfaces with
+roughness under ~0.6 reflect what is on screen), `ssr_dist` (max reflection ray length), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,
 `lift`, `gain`, `dither` (bayer|halftone|none), `halftone_angle`, `halftone_cell`.
 
 ### `[environment]`
@@ -77,7 +78,7 @@ of the box the balls wander in), `smooth` (blend distance), `pools` (on|off: blo
 
 ### `[particles <name>]`
 `emitter` (point|box|mesh name), `rate`, `life`, `velocity`, `spread`, `gravity`, `drag`, `size`,
-`color_start`, `color_end`, `additive` (on|off).
+`color_start`, `color_end`, `stretch` (seconds of motion drawn as a streak, e.g. rain; 0 = dots).
 
 ## Animation keys
 Any numeric or vector key can be followed by a modifier key with the same prefix:
@@ -96,6 +97,8 @@ Functions: `sine(freq, amp)`, `pulse(freq, depth)`, `drift(freq, amp)`, `flicker
 ## Procedural patterns (material `pattern`)
 Cheap per-pixel functions on object-space position, so presets get detail without textures:
 `checker(scale)`, `stripes(scale, axis)`, `noise(scale, amount)`, `diamonds(scale, color2)`,
+`bricks(w, h, mortar_color)` (running bond on the object XY plane, per-brick tint),
+`puddles(scale, cover)` (wet patches: smooth and darker where noise exceeds 1-cover; pair with `ssr`),
 `wave_line(axis, freq, amp, width, color2, offset)` (the hamon line on a blade; the band turns frosty: less metallic, rougher).
 
 ## Geometry builders

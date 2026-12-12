@@ -1,18 +1,19 @@
 # glint
 
 Terminal screensavers with a real lighting engine. Soft area lights, shadows, ambient occlusion, one-bounce
-global illumination, temporal anti-aliasing, bloom and filmic tonemapping, all on the CPU, drawn with
+global illumination, screen-space reflections, temporal anti-aliasing, bloom and filmic tonemapping, all on the CPU, drawn with
 half-blocks, quadrant blocks, braille dots or halftone. ~650 KB binary, one dependency.
 
 <p align="center">
-  <img src="docs/media/katana.gif" width="49%" alt="katana preset"> <img src="docs/media/lava.gif" width="49%" alt="lava preset">
+  <img src="docs/media/katana.gif" width="49%" alt="katana preset"> <img src="docs/media/neon.gif" width="49%" alt="neon preset">
+  <img src="docs/media/lava.gif" width="49%" alt="lava preset"> <img src="docs/media/orbs.gif" width="49%" alt="orbs preset">
   <img src="docs/media/monolith.gif" width="49%" alt="monolith preset"> <img src="docs/media/clockwork.gif" width="49%" alt="clockwork preset">
 </p>
 
 Recorded with `glint record`, which draws the exact cells a terminal would show.
 
 Built-in presets: `katana` (blade, glowing collar, embers), `orbs` (glossy spheres, GI colour bleed), `lava`
-(metaballs in a glass lamp), `monolith` (god rays through volumetric fog), `clockwork` (meshing spoked gears).
+(metaballs in a glass lamp), `monolith` (god rays through volumetric fog), `clockwork` (meshing spoked gears), `neon` (sign over a wet street in the rain, screen-space reflections).
 
 ```
 cargo install --path crates/glint-cli

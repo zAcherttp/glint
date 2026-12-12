@@ -174,6 +174,7 @@ pub struct Renderer {
     pub pixel_aspect: f32,
     g: GBuf,
     aogi: Vec<(f32, V3)>,
+    refl: Vec<(V3, f32)>,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
     shadow_maps: Vec<Option<ShadowMap>>,
@@ -200,6 +201,7 @@ impl Renderer {
             pixel_aspect,
             g: GBuf::default(),
             aogi: Vec::new(),
+            refl: Vec::new(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
             shadow_maps: Vec::new(),
@@ -238,6 +240,7 @@ impl Renderer {
             mat: vec![BG; n],
         };
         self.aogi = vec![(1.0, V3::ZERO); n];
+        self.refl = vec![(V3::ZERO, 0.0); n];
         self.sdf_hits = vec![None; n];
         self.lit = vec![V3::ZERO; n];
         self.hist = vec![V3::ZERO; n];
@@ -332,6 +335,17 @@ impl Renderer {
                 }
             });
         }
+        if cfg.ssr > 0.0 && self.hist_valid {
+            let (g, hist, pvp, eye) = (&self.g, &self.hist, self.prev_vp, fe.eye);
+            let frame = self.frame;
+            par_rows(&mut self.refl, w, |y, row| {
+                for (x, o) in row.iter_mut().enumerate() {
+                    *o = ssr(scene, g, hist, &vp, &pvp, eye, w, h, x, y, frame);
+                }
+            });
+        } else {
+            self.refl.iter_mut().for_each(|r| *r = (V3::ZERO, 0.0));
+        }
         self.times.ao = ms(t0);
 
         // 4. lighting
@@ -339,12 +353,13 @@ impl Renderer {
         {
             let g = &self.g;
             let aogi = &self.aogi;
+            let refl = &self.refl;
             let frame = self.frame;
             let fe = &fe;
             let shadows = &shadows;
             par_rows(&mut self.lit, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = shade(scene, fe, shadows, g, aogi, y * w + x, frame);
+                    *o = shade(scene, fe, shadows, g, aogi, refl, y * w + x, frame);
                 }
             });
         }
@@ -476,6 +491,30 @@ impl Renderer {
             let fade = (1.0 - k * k) * smoothstep(0.0, 0.1, k);
             let col = c.c0.lerp(c.c1, k) * fade;
             let sz = c.size as i64;
+            if c.stretch > 0.0 {
+                // streak: walk from the head back to where the particle was `stretch` seconds ago
+                let tail = vp.project(p.p - p.v * c.stretch);
+                if tail[3] <= 1e-3 {
+                    continue;
+                }
+                let tx = (tail[0] / tail[3] * 0.5 + 0.5) * w as f32;
+                let ty = (0.5 - tail[1] / tail[3] * 0.5) * h as f32;
+                let n = ((tx - sx).abs().max((ty - sy).abs()).ceil() as usize).clamp(1, 64);
+                for s in 0..=n {
+                    let f = s as f32 / n as f32;
+                    let (x, y) = ((sx + (tx - sx) * f) as i64, (sy + (ty - sy) * f) as i64);
+                    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                        continue;
+                    }
+                    let i = y as usize * w + x as usize;
+                    let z = cl[3] + (tail[3] - cl[3]) * f;
+                    if self.g.depth[i] + 0.01 < z {
+                        continue;
+                    }
+                    self.hdr[i] += col * ((1.0 - f) / (1.0 + n as f32 * 0.15));
+                }
+                continue;
+            }
             for dy in 0..sz {
                 for dx in 0..sz {
                     let (x, y) = (sx as i64 + dx, sy as i64 + dy);
@@ -696,6 +735,98 @@ fn ao_gi(
     (1.0 - occ / AO_SAMPLES as f32, gi * (2.0 / AO_SAMPLES as f32))
 }
 
+/// Screen-space reflection: march the (roughness-jittered) mirror ray through the depth buffer and fetch
+/// the hit from last frame's history. Returns (colour, confidence); the shader blends it over the sky term.
+/// Jittered rays on rough surfaces average out under TAA into a blurry reflection.
+#[allow(clippy::too_many_arguments)]
+fn ssr(
+    scene: &Scene,
+    g: &GBuf,
+    hist: &[V3],
+    vp: &Mat4,
+    pvp: &Mat4,
+    eye: V3,
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+    frame: u32,
+) -> (V3, f32) {
+    let i = y * w + x;
+    if g.mat[i] == BG {
+        return (V3::ZERO, 0.0);
+    }
+    let m = &scene.materials[g.mat[i] as usize];
+    let rough = surface(m, g.opos[i]).rough;
+    if rough > 0.6 {
+        return (V3::ZERO, 0.0);
+    }
+    let p = g.pos[i];
+    let v = (eye - p).norm();
+    let mut n = g.nrm[i];
+    if n.dot(v) < 0.0 {
+        n = -n;
+    }
+    let mut rng = Rng(hash2(i as u32 ^ 0x5bd1_e995, frame.wrapping_mul(7919)));
+    // microfacet-ish jitter: tilt the normal toward a random cosine direction by rough^2
+    let a = rough * rough;
+    let nj = n.lerp(cosine_dir(n, rng.next(), rng.next()), a.min(1.0)).norm();
+    let mut r = (-v).reflect(nj);
+    if r.dot(n) <= 0.02 {
+        r = (-v).reflect(n);
+    }
+    let maxd = scene.render.ssr_dist.max(0.05);
+    const STEPS: usize = 20;
+    let j = rng.next();
+    let mut prev_t = 0.0f32;
+    for k in 0..STEPS {
+        // quadratic spacing: fine near the surface, coarse far away
+        let f = (k as f32 + j) / STEPS as f32;
+        let t = maxd * (0.004 + f * f);
+        let Some((sx, sy, sw)) = to_screen(vp, p + r * t, w, h) else { return (V3::ZERO, 0.0) };
+        if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+            return (V3::ZERO, 0.0);
+        }
+        let q = sy as usize * w + sx as usize;
+        let zq = g.depth[q];
+        let thick = (t - prev_t) * 1.5 + 0.03;
+        if zq.is_finite() && sw > zq && sw - zq < thick && q != i {
+            // refine between prev_t and t
+            let (mut lo, mut hi) = (prev_t, t);
+            let mut hit = q;
+            for _ in 0..4 {
+                let mid = (lo + hi) * 0.5;
+                let Some((mx, my, mw)) = to_screen(vp, p + r * mid, w, h) else { break };
+                let mq = (my.clamp(0.0, h as f32 - 1.0) as usize) * w + mx.clamp(0.0, w as f32 - 1.0) as usize;
+                if g.depth[mq].is_finite() && mw > g.depth[mq] {
+                    hi = mid;
+                    hit = mq;
+                } else {
+                    lo = mid;
+                }
+            }
+            if g.mat[hit] == BG || g.nrm[hit].dot(r) > 0.3 {
+                return (V3::ZERO, 0.0);
+            }
+            // the hit lives in last frame's image: reproject its position
+            let Some((hx, hy, _)) = to_screen(pvp, g.pos[hit], w, h) else { return (V3::ZERO, 0.0) };
+            if hx < 0.0 || hy < 0.0 || hx >= w as f32 || hy >= h as f32 {
+                return (V3::ZERO, 0.0);
+            }
+            let c = hist[hy as usize * w + hx as usize];
+            let lum = c.luma();
+            let c = if lum > 16.0 { c * (16.0 / lum) } else { c };
+            // fade near screen edges, at the end of the ray and on rougher surfaces
+            let edge = (sx.min(w as f32 - sx) / (w as f32 * 0.08)).min(sy.min(h as f32 - sy) / (h as f32 * 0.08));
+            let conf =
+                edge.clamp(0.0, 1.0) * (1.0 - smoothstep(0.6, 1.0, hi / maxd)) * (1.0 - smoothstep(0.3, 0.6, rough));
+            return (c, conf);
+        }
+        prev_t = t;
+    }
+    (V3::ZERO, 0.0)
+}
+
 struct Surf {
     base: V3,
     metal: f32,
@@ -731,6 +862,25 @@ fn surface(m: &Material, op: V3) -> Surf {
             let k = 1.0 - smoothstep(0.26, 0.34, dd);
             s.base = s.base.lerp(*color2, k);
             s.rough *= 1.0 - 0.4 * k;
+        }
+        Pattern::Puddles { scale, cover } => {
+            let n = noise3(op / *scale) * 0.75 + noise3(op / (*scale * 0.3)) * 0.25;
+            let th = 1.0 - cover.clamp(0.0, 1.0);
+            let k = smoothstep(th - 0.04, th + 0.04, n);
+            s.rough += (0.03 - s.rough) * k;
+            s.base *= 1.0 - 0.6 * k;
+        }
+        Pattern::Bricks { w, h, mortar } => {
+            let row = (op.y / h).floor();
+            let u = op.x / w + 0.5 * (row as i64 & 1) as f32;
+            let col = u.floor();
+            let (fu, fv) = ((u - col) * w, (op.y / h - row) * h);
+            let edge = fu.min(w - fu).min(fv).min(h - fv);
+            let m = 1.0 - smoothstep(h * 0.08, h * 0.16, edge);
+            // per-brick tint so the wall is not a flat repeat
+            let tint = 0.7 + 0.6 * u01(hash2(col as i32 as u32, row as i32 as u32 ^ 0x9e37));
+            s.base = (s.base * tint).lerp(*mortar, m);
+            s.rough = s.rough + (1.0 - s.rough) * m;
         }
         Pattern::WaveLine { axis, freq, amp, width, color2, offset } => {
             let a = comp(*axis);
@@ -775,12 +925,14 @@ fn ggx(n: V3, v: V3, l: V3, rough: f32, f0: V3) -> V3 {
     fresnel(f0, vh) * (d * gg / (4.0 * nl * nv)) * nl
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shade(
     scene: &Scene,
     fe: &FrameEval,
     shadows: &[Option<ShadowMap>],
     g: &GBuf,
     aogi: &[(f32, V3)],
+    ssr: &[(V3, f32)],
     i: usize,
     frame: u32,
 ) -> V3 {
@@ -832,7 +984,7 @@ fn shade(
                 let win = (1.0 - (dist / l.range).powi(4)).clamp(0.0, 1.0).powi(2);
                 let mut att = win / (d2 + l.soft * l.soft + 1e-4);
                 if l.kind == LightKind::Spot {
-                    att *= smoothstep(l.cos_cone, l.cos_cone + 0.05, (-ldir).dot(l.dir));
+                    att *= smoothstep(l.cos_cone, l.cos_cone + (1.0 - l.cos_cone) * 0.3, (-ldir).dot(l.dir));
                     att *= sh();
                 }
                 col += (diff_c * (nl / PI) + ggx(n, v, ldir, rough, f0)) * l.radiance * att;
@@ -887,7 +1039,8 @@ fn shade(
     let ao_k = 1.0 - cfg.ao * (1.0 - ao);
     let fr = f0 + (V3::splat((1.0 - rough).max(f0.max_c())) - f0) * (1.0 - nv).powi(5);
     col += diff_c * env.sky(n) * ao_k;
-    col += fr * env.sky(refl) * ao_k;
+    let (sc, sk) = ssr[i];
+    col += fr * (env.sky(refl) * ao_k).lerp(sc, sk * cfg.ssr.min(1.0));
     col += diff_c * gi * cfg.gi;
     col += m.emissive * fe.strength[g.mat[i] as usize] + s.emit;
 
