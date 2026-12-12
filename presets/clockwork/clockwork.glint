@@ -8,6 +8,7 @@ description = "Meshing spoked brass gears under warm studio light."
 version     = 1
 
 [render]
+contact_shadows = 0.25       # screen-space contact shadows: gears seated on the plate
 mode            = half
 fps             = 30
 scale           = auto

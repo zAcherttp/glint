@@ -323,6 +323,8 @@ pub struct RenderCfg {
     /// screen-space reflection strength (0 = off) and max ray length in world units
     pub ssr: f32,
     pub ssr_dist: f32,
+    /// screen-space contact shadow ray length in world units (0 = off): fine shadows the shadow map misses
+    pub contact_shadows: f32,
     pub taa: bool,
     pub dither: Dither,
     pub halftone_angle: f32,
@@ -472,6 +474,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         gi: r.f("gi", 0.5),
         ssr: r.f("ssr", 0.0),
         ssr_dist: r.f("ssr_dist", 3.0),
+        contact_shadows: r.f("contact_shadows", 0.0),
         taa: r.b("taa", true),
         dither: match r.w("dither", "bayer") {
             "halftone" => Dither::Halftone,

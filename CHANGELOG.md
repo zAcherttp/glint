@@ -10,6 +10,7 @@
 - Patterns `caustics` (animated, shadowed by the sun) and `spots`.
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
+- Screen-space contact shadows (`contact_shadows`), on in clockwork.
 - Braille mode fits two colours per cell, so colour fills the cell instead of dots on a flat background.
 - Fix: narrow spot lights never reached full strength (penumbra was a fixed 0.05 in cosine).
 - Signed-distance metaballs, thin glass (`transmission`), volumetric god rays, sky background, quad mode.

@@ -43,7 +43,7 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 `mode` (half|quad|braille|halftone|ascii), `color` (truecolor|256|16), `fps`, `scale` (auto or number),
 `exposure`, `tonemap` (agx|aces|none), `bloom` (strength), `bloom_threshold`, `ao` (strength, 0=off), `levels` (half mode: brightness dither steps, 0=off; gives the print texture),
 `ao_radius`, `gi` (strength, 0=off), `ssr` (screen-space reflection strength, 0=off; surfaces with
-roughness under ~0.6 reflect what is on screen), `ssr_dist` (max reflection ray length), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,
+roughness under ~0.6 reflect what is on screen), `ssr_dist` (max reflection ray length), `contact_shadows` (screen-space contact shadow ray length in world units, 0 = off; adds the small crevice and seating shadows the shadow map blurs away), `taa` (on|off), `vignette`, `grain`, `contrast`, `saturation`,
 `lift`, `gain`, `dither` (bayer|halftone|none), `halftone_angle`, `halftone_cell`.
 
 ### `[environment]`

@@ -105,7 +105,13 @@ roughness^2, is marched 20 quadratic steps through the depth buffer, refined by 
 from last frame's image at its reprojected position. Confidence fades at screen edges, ray end and with
 roughness; the shader blends the hit over the sky reflection. TAA averages the jittered rays into glossy blur.
 
-### 3.8b Implicit surfaces, glass, sky, volume
+### 3.8b Contact shadows
+With `contact_shadows = L`, every shadow-mapped light that the map says is visible also marches 8 jittered
+steps of a ray of length L toward the light through the depth buffer. A hit (the buffer is in front of the
+ray by more than a depth-relative bias and less than L/2) darkens by t², so shadows fade along the ray.
+It recovers the seating and crevice shadows a 512² map loses over a large scene.
+
+### 3.8c Implicit surfaces, glass, sky, volume
 - SDF metaballs are ray-marched (sphere tracing inside their bounding box) and written into the same G-buffer,
   so they get every lighting effect.
 - Thin glass (`transmission`) has its own G-buffer; after lighting it is composited over what is behind it

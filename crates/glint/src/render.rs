@@ -361,7 +361,7 @@ impl Renderer {
             let shadows = &shadows;
             par_rows(&mut self.lit, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
-                    *o = shade(scene, fe, shadows, g, aogi, refl, y * w + x, frame);
+                    *o = shade(scene, fe, shadows, g, aogi, refl, &vp, w, h, y * w + x, frame);
                 }
             });
         }
@@ -726,6 +726,33 @@ fn shadow_lookup(sm: &ShadowMap, p: V3, n: V3, rot: f32) -> f32 {
     lit * 0.25
 }
 
+/// Screen-space contact shadow: march a short ray toward the light through the depth buffer.
+/// Catches the small occluders (crevices, feet on the floor) that a 512² shadow map blurs away.
+/// Returns light visibility in [0, 1]; a hit fades out with distance along the ray.
+#[allow(clippy::too_many_arguments)]
+fn contact_shadow(g: &GBuf, vp: &Mat4, w: usize, h: usize, p: V3, ldir: V3, len: f32, jitter: f32) -> f32 {
+    const STEPS: usize = 8;
+    let thick = len * 0.5;
+    for k in 1..=STEPS {
+        let t = (k as f32 - jitter) / STEPS as f32;
+        let s = p + ldir * (len * t);
+        let Some((sx, sy, sw)) = to_screen(vp, s, w, h) else { return 1.0 };
+        if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+            return 1.0;
+        }
+        let q = sy as usize * w + sx as usize;
+        if g.mat[q] == BG {
+            continue;
+        }
+        let dz = sw - g.depth[q];
+        // bias grows with depth: one pixel spans more depth far away and on grazing surfaces
+        if dz > len * 0.05 + sw * 0.015 && dz < thick {
+            return t * t;
+        }
+    }
+    1.0
+}
+
 #[inline]
 fn to_screen(vp: &Mat4, p: V3, w: usize, h: usize) -> Option<(f32, f32, f32)> {
     let c = vp.project(p);
@@ -997,6 +1024,9 @@ fn shade(
     g: &GBuf,
     aogi: &[(f32, V3)],
     ssr: &[(V3, f32)],
+    vp: &Mat4,
+    w: usize,
+    h: usize,
     i: usize,
     frame: u32,
 ) -> V3 {
@@ -1024,7 +1054,15 @@ fn shade(
     let mut col = V3::ZERO;
     for (li, l) in fe.lights.iter().enumerate() {
         let sh = || match &shadows[li] {
-            Some(sm) => shadow_lookup(sm, p, n, rot),
+            Some(sm) => {
+                let k = shadow_lookup(sm, p, n, rot);
+                if k > 0.0 && cfg.contact_shadows > 0.0 {
+                    let ldir = if l.kind == LightKind::Directional { -l.dir } else { (l.pos - p).norm() };
+                    k * contact_shadow(g, vp, w, h, p + n * 0.01, ldir, cfg.contact_shadows, rot / (2.0 * PI))
+                } else {
+                    k
+                }
+            }
             None => 1.0,
         };
         match l.kind {
