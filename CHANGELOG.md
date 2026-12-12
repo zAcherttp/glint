@@ -54,6 +54,8 @@
   renormalisation cancels), so lighting is 17-20% faster in lava, neon and orbs. Caustics reduce their
   arguments by whole periods and share sincos through angle addition (14 polynomial sincos for 24 libm calls).
   Half-res AO, GI and SSR trace in one pass; the sky fill runs inside the lighting pass.
+- Caustics bake one period (96x96, wrap-around bilinear) per frame instead of iterating at every pixel:
+  koi lighting 9.3 -> 5.4 ms on one thread. Directional and softbox GGX use the same unnormalised half vector.
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.

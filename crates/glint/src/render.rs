@@ -332,6 +332,8 @@ pub struct Renderer {
     fe: FrameEval,
     shadow_scratch: ShadowScratch,
     post_scratch: PostScratch,
+    /// per material: one baked period of its `caustics` pattern this frame (empty for other materials)
+    caustic_tabs: Vec<Vec<f32>>,
     sdf_hits: Vec<Option<SdfHit>>,
     gl: GBuf,
     shadow_maps: Vec<Option<ShadowMap>>,
@@ -373,6 +375,7 @@ impl Renderer {
             fe: FrameEval::default(),
             shadow_scratch: ShadowScratch::default(),
             post_scratch: PostScratch::default(),
+            caustic_tabs: Vec::new(),
             sdf_hits: Vec::new(),
             gl: GBuf::default(),
             shadow_maps: Vec::new(),
@@ -643,7 +646,25 @@ impl Renderer {
 
         // 4. lighting
         let t0 = Instant::now();
+        // caustics tile with period 1 in (u, v): bake one period per material instead of evaluating the
+        // iteration at every pixel (koi's floor covers most of the frame)
+        self.caustic_tabs.resize_with(scene.materials.len(), Vec::new);
+        for (m, tab) in scene.materials.iter().zip(&mut self.caustic_tabs) {
+            let Pattern::Caustics { speed, .. } = m.pattern else {
+                tab.clear();
+                continue;
+            };
+            let tt = fe.t * speed;
+            tab.resize(CAUSTIC_N * CAUSTIC_N, 0.0);
+            par_rows(tab, CAUSTIC_N, |j, row| {
+                let v = (j as f32 + 0.5) / CAUSTIC_N as f32;
+                for (i, o) in row.iter_mut().enumerate() {
+                    *o = caustic((i as f32 + 0.5) / CAUSTIC_N as f32, v, tt);
+                }
+            });
+        }
         {
+            let caus = &self.caustic_tabs;
             let g = &self.g;
             let aogi = &self.aogi;
             let refl = &self.refl;
@@ -661,18 +682,18 @@ impl Renderer {
                             let ny = 1.0 - ((y as f32 + 0.5) / h as f32) * 2.0;
                             sky_color(scene, fe, (basis.fwd + basis.rx * nx + basis.uy * ny).norm())
                         }
-                        _ => shade(scene, fe, shadows, g, aogi, refl, &vp, w, h, i, frame),
+                        _ => shade(scene, fe, shadows, g, aogi, refl, caus, &vp, w, h, i, frame),
                     };
                 }
             });
         }
         if has_glass {
-            let (g, gl, fe) = (&self.g, &self.gl, &fe);
+            let (g, gl, fe, caus) = (&self.g, &self.gl, &fe, &self.caustic_tabs);
             par_rows(&mut self.lit, w, |y, row| {
                 for (x, o) in row.iter_mut().enumerate() {
                     let i = y * w + x;
                     if gl.mat[i] != BG && gl.depth[i] < g.depth[i] {
-                        *o = glass(scene, fe, gl, i, *o);
+                        *o = glass(scene, fe, gl, caus, i, *o);
                     }
                 }
             });
@@ -1176,7 +1197,7 @@ fn build_shadow(scene: &Scene, fe: &FrameEval, dir: V3, old: Option<ShadowMap>, 
 fn shadow_lookup(sm: &ShadowMap, p: V3, n: V3, rot: f32) -> f32 {
     let (sx, sy, d) = sm.map(p + n * (sm.texel * 1.5));
     let bias = sm.texel * 1.5;
-    let (sn, cs) = rot.sin_cos();
+    let (sn, cs) = sincos(rot);
     let mut lit = 0.0;
     const TAPS: [(f32, f32); 4] = [(0.7, 0.3), (-0.3, 0.7), (-0.7, -0.3), (0.3, -0.7)];
     for (ox, oy) in TAPS {
@@ -1335,7 +1356,7 @@ fn ssr(
         return (V3::ZERO, 0.0);
     }
     let m = &scene.materials[g.mat[i] as usize];
-    let rough = surface(m, g.opos[i], g.uv[i], 0.0).rough;
+    let rough = surface(m, g.opos[i], g.uv[i], 0.0, &[]).rough;
     if rough > 0.6 {
         return (V3::ZERO, 0.0);
     }
@@ -1417,7 +1438,8 @@ struct Surf {
     emit_map: V3,
 }
 
-fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32) -> Surf {
+/// `caus` is the material's baked caustic period (see `CAUSTIC_N`), or empty to evaluate the pattern directly.
+fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32, caus: &[f32]) -> Surf {
     let mut s = Surf {
         base: m.base,
         metal: m.metallic,
@@ -1489,7 +1511,10 @@ fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32) -> Surf {
             s.emit_map *= k;
         }
         Pattern::Caustics { scale, speed, color } => {
-            s.sunlit += *color * caustic(op.x / scale, op.z / scale, t * speed);
+            let (u, v) = (op.x / scale, op.z / scale);
+            let k =
+                if caus.len() == CAUSTIC_N * CAUSTIC_N { caustic_tab(caus, u, v) } else { caustic(u, v, t * speed) };
+            s.sunlit += *color * k;
         }
         Pattern::Spots { scale, cover, color2 } => {
             let n = noise3(op / *scale) * 0.7 + noise3(op / (*scale * 0.35)) * 0.3;
@@ -1557,18 +1582,20 @@ fn ggx(n: V3, v: V3, l: V3, rough: f32, f0: V3) -> V3 {
     if nl <= 0.0 {
         return V3::ZERO;
     }
-    let hv = (v + l).norm();
-    let nv = n.dot(v).max(1e-4);
-    let nh = n.dot(hv).max(0.0);
-    let vh = v.dot(hv).max(0.0);
+    // H = v + l is never normalised: |H|^2 = 2 + 2 v.l, n.h = (n.v + n.l) / |H|, v.h = |H| / 2
+    let nvr = n.dot(v);
+    let nv = nvr.max(1e-4);
+    let hh = (2.0 + 2.0 * v.dot(l)).max(1e-8);
+    let nh = (nvr + nl).max(0.0);
     let a = rough * rough;
     let a2 = a * a;
-    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    // dd = (n.h)^2 (a2 - 1) + 1 = xx / |H|^2
+    let xx = nh * nh * (a2 - 1.0) + hh;
     let k = (rough + 1.0) * (rough + 1.0) * 0.125;
     // D * G / (4 nl nv) * nl with Schlick-Smith G, folded into one division: the nl and nv of G cancel
     // against the 4 nl nv denominator, leaving a2 nl / (4 pi dd^2 (nl(1-k)+k) (nv(1-k)+k))
-    let spec = a2 * nl / (4.0 * PI * dd * dd * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
-    fresnel(f0, vh) * spec
+    let spec = a2 * nl * hh * hh / (4.0 * PI * xx * xx * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+    fresnel(f0, (hh.sqrt() * 0.5).min(1.0)) * spec
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1579,6 +1606,7 @@ fn shade(
     g: &GBuf,
     aogi: &[(f32, V3)],
     ssr: &[(V3, f32)],
+    caus: &[Vec<f32>],
     vp: &Mat4,
     w: usize,
     h: usize,
@@ -1597,7 +1625,7 @@ fn shade(
     if n.dot(v) < 0.0 {
         n = -n;
     }
-    let s = surface(m, g.opos[i], g.uv[i], fe.t);
+    let s = surface(m, g.opos[i], g.uv[i], fe.t, &caus[g.mat[i] as usize]);
     let diff_c = s.base * (1.0 - s.metal);
     let f0 = V3::splat(0.04).lerp(s.base, s.metal);
     let rough = s.rough.max(0.03);
@@ -2092,7 +2120,7 @@ fn march_sdfs(
 }
 
 /// Thin glass over an already-lit pixel: tinted transmission + Fresnel reflection of sky and lights.
-fn glass(scene: &Scene, fe: &FrameEval, gl: &GBuf, i: usize, behind: V3) -> V3 {
+fn glass(scene: &Scene, fe: &FrameEval, gl: &GBuf, caus: &[Vec<f32>], i: usize, behind: V3) -> V3 {
     let m = &scene.materials[gl.mat[i] as usize];
     let p = gl.pos[i];
     let v = (fe.eye - p).norm();
@@ -2117,7 +2145,7 @@ fn glass(scene: &Scene, fe: &FrameEval, gl: &GBuf, i: usize, behind: V3) -> V3 {
         };
         spec += ggx(n, v, ldir, rough, V3::splat(0.04)) * rad;
     }
-    let s = surface(m, gl.opos[i], gl.uv[i], fe.t);
+    let s = surface(m, gl.opos[i], gl.uv[i], fe.t, &caus[gl.mat[i] as usize]);
     behind * (m.base * (m.transmission * (1.0 - f))) + spec + m.emissive * s.emit_map * fe.strength[gl.mat[i] as usize]
 }
 
@@ -2324,6 +2352,24 @@ fn dof(
 
 /// Tileable water-caustic brightness (0..~1) at (u, v), time t: a few rounds of domain warping whose
 /// inverse-distance sum peaks along thin bright filaments.
+/// Texels per period of a baked caustic table: fine enough that bilinear filtering keeps the bright lines.
+const CAUSTIC_N: usize = 96;
+
+/// Bilinear lookup with wrap-around in a baked caustic period (texel centres at (i + 0.5) / N).
+#[inline]
+fn caustic_tab(tab: &[f32], u: f32, v: f32) -> f32 {
+    const N: i32 = CAUSTIC_N as i32;
+    let (fu, fv) = (u * N as f32 - 0.5, v * N as f32 - 0.5);
+    let (x0, y0) = (fu.floor(), fv.floor());
+    let (tx, ty) = (fu - x0, fv - y0);
+    let (x0, y0) = ((x0 as i32).rem_euclid(N), (y0 as i32).rem_euclid(N));
+    let (x1, y1) = ((x0 + 1) % N, (y0 + 1) % N);
+    let at = |x: i32, y: i32| tab[(y * N + x) as usize];
+    let a = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+    let b = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+    a + (b - a) * ty
+}
+
 fn caustic(u: f32, v: f32, t: f32) -> f32 {
     // Same field as `caustic_ref` (the classic "tileable water caustic" iteration), but every trig call there
     // takes an argument near -250, where libm pays for a slow range reduction. Shifting by 78 pi (39 periods)
