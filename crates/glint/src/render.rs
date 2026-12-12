@@ -1089,14 +1089,21 @@ fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usi
         return cur;
     }
     let (mut mn, mut mx) = (V3::splat(f32::MAX), V3::splat(f32::MIN));
+    let (mut m1, mut m2) = (V3::ZERO, V3::ZERO);
     for dy in -1i64..=1 {
         for dx in -1i64..=1 {
             let (xx, yy) = ((x as i64 + dx).clamp(0, w as i64 - 1), (y as i64 + dy).clamp(0, h as i64 - 1));
             let c = ycocg(lit[yy as usize * w + xx as usize]);
             mn = mn.min(c);
             mx = mx.max(c);
+            m1 += c;
+            m2 += c * c;
         }
     }
+    // variance box (mean +- 1.25 sigma), kept inside the min/max box
+    let mean = m1 / 9.0;
+    let sigma = (m2 / 9.0 - mean * mean).max(V3::ZERO);
+    let sigma = v3(sigma.x.sqrt(), sigma.y.sqrt(), sigma.z.sqrt()) * 1.25;
     let (px, py) = if g.mat[i] == BG {
         (x as f32 + 0.5, y as f32 + 0.5)
     } else {
@@ -1109,10 +1116,21 @@ fn taa(lit: &[V3], hist: &[V3], g: &GBuf, hv: bool, pvp: &Mat4, w: usize, h: usi
         return cur;
     }
     let hc = ycocg(sample_bilinear(hist, w, h, px, py));
-    // widen the box a little so converged noise-free history is not over-clamped
-    let pad = (mx - mn) * 0.15;
-    let hc = hc.max(mn - pad).min(mx + pad);
-    rgb(hc).lerp(cur, 0.1).max(V3::ZERO)
+    // widen a little so converged, noise-free history is not over-clamped
+    let pad = (mx - mn) * 0.1;
+    let lo = (mean - sigma).max(mn) - pad;
+    let hi = (mean + sigma).min(mx) + pad;
+    // clip toward the box centre (keeps hue) instead of clamping each channel
+    let centre = (lo + hi) * 0.5;
+    let d = hc - centre;
+    let ext = (hi - lo) * 0.5;
+    let r = |a: f32, e: f32| if a.abs() > e { e.max(1e-5) / a.abs() } else { 1.0 };
+    let k = r(d.x, ext.x).min(r(d.y, ext.y)).min(r(d.z, ext.z));
+    let hc = centre + d * k;
+    // faster blend where the history had to move a lot (disocclusion, motion)
+    let moved = (sample_bilinear(hist, w, h, px, py) - rgb(hc)).len() / (rgb(hc).len() + 0.05);
+    let alpha = 0.1 + 0.25 * moved.min(1.0);
+    rgb(hc).lerp(cur, alpha).max(V3::ZERO)
 }
 
 fn downsample(src: &[V3], w: usize, h: usize) -> (Vec<V3>, usize, usize) {

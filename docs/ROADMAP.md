@@ -28,7 +28,7 @@ Look
 - [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe
 - [x] Depth of field (gather blur by CoC; camera `aperture`, `focus`)
 - [x] Screen-space reflections (roughness-jittered, history fetch), `puddles` pattern
-- [ ] Temporal stability: variance clipping, history confidence, motion-aware blend
+- [x] Temporal stability: variance clipping toward the box centre, motion-aware blend
 - [x] Quadrant (2x2) mode with 2-colour fit per cell: sharper edges than half-block
 - [ ] Per-preset palette / colour-grade LUT (3 values: shadows, mids, highlights)
 
