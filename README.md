@@ -20,7 +20,8 @@ through fog among standing stones), `clockwork` (meshing spoked gears), `planet`
 (glossy spheres, GI colour bleed).
 
 ```
-cargo install --path crates/glint-cli
+cargo install --git https://github.com/zAcherttp/glint glint-cli
+# or from a clone: cargo install --path crates/glint-cli
 glint                 # katana
 glint orbs --stats
 glint katana orbs --cycle 60

@@ -1,0 +1,49 @@
+name: release
+
+# Push a tag like v0.2.0 to build `glint` for each platform and attach the archives to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: "" }
+          - { os: macos-latest, target: aarch64-apple-darwin, ext: "" }
+          - { os: macos-latest, target: x86_64-apple-darwin, ext: "" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: ".exe" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked -p glint-cli --target ${{ matrix.target }}
+      - name: package
+        shell: bash
+        run: |
+          name=glint-${GITHUB_REF_NAME}-${{ matrix.target }}
+          mkdir -p "$name"
+          cp target/${{ matrix.target }}/release/glint${{ matrix.ext }} "$name/"
+          cp -r presets README.md LICENSE "$name/"
+          if [ "${{ matrix.ext }}" = ".exe" ]; then
+            7z a "$name.zip" "$name" > /dev/null
+            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+          else
+            tar czf "$name.tar.gz" "$name"
+            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - name: upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md || true
+          gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
