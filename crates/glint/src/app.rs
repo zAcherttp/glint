@@ -236,6 +236,27 @@ pub fn render_offscreen(scene: &Scene, cols: usize, rows: usize, t_end: f32, fra
     (r, cells)
 }
 
+/// 5x7 bitmaps (rows top-down, bit 4 = left) for the ASCII-mode ramp, so previews and GIFs show real glyphs.
+fn glyph5x7(ch: char) -> Option<[u8; 7]> {
+    Some(match ch {
+        '.' => [0, 0, 0, 0, 0, 0, 0b00100],
+        ',' => [0, 0, 0, 0, 0, 0b00100, 0b01000],
+        ':' => [0, 0, 0b00100, 0, 0, 0b00100, 0],
+        ';' => [0, 0, 0b00100, 0, 0, 0b00100, 0b01000],
+        'i' => [0b00100, 0, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        't' => [0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110],
+        'f' => [0b00110, 0b01001, 0b01000, 0b11100, 0b01000, 0b01000, 0b01000],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '@' => [0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01111],
+        _ => return None,
+    })
+}
+
 /// Rasterise cells into an RGB image the way a terminal would show them (8x16 px per cell).
 pub fn preview_rgb(cells: &[Cell], cols: usize, rows: usize) -> (usize, usize, Vec<u8>) {
     preview_rgb_sized(cells, cols, rows, 8, 16)
@@ -284,17 +305,16 @@ pub fn preview_rgb_sized(cells: &[Cell], cols: usize, rows: usize, CW: usize, CH
                         }
                     }
                 }
-            } else if c.ch != ' ' {
-                const RAMP: &str = " .,:;i1tfLCG08@";
-                let k = RAMP.find(c.ch).unwrap_or(7) as f32 / (RAMP.len() - 1) as f32;
-                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k * 0.7) as u8;
-                for y in 3..CH - 3 {
-                    for x in 1..CW - 1 {
-                        put(
-                            cx * CW + x,
-                            cy * CH + y,
-                            [mix(c.bg[0], c.fg[0]), mix(c.bg[1], c.fg[1]), mix(c.bg[2], c.fg[2])],
-                        );
+            } else if let Some(rows5) = glyph5x7(c.ch) {
+                // 5x7 bitmap scaled into the cell, a margin like a terminal font's
+                let (x0, y0) = (CW / 8, CH / 8);
+                let (gw, gh) = ((CW - 2 * x0).max(1), (CH - 2 * y0 - CH / 8).max(1));
+                for y in 0..gh {
+                    let r = rows5[y * 7 / gh];
+                    for x in 0..gw {
+                        if r & (0x10 >> (x * 5 / gw)) != 0 {
+                            put(cx * CW + x0 + x, cy * CH + y0 + y, c.fg);
+                        }
                     }
                 }
             }
