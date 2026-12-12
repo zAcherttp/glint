@@ -23,7 +23,8 @@ Status key: done, next, later.
 
 ## v0.3 — "astonishing" pass (in progress)
 Look
-- [ ] Katana detail: visible ito wrap diamonds, tsuba rim catch light, hamon glint as the blade rolls
+- [x] Katana detail: visible ito wrap diamonds
+- [ ] Katana: tsuba rim catch light, hamon glint as the blade rolls
 - [ ] Contact shadows / screen-space shadows for thin parts
 - [ ] Better softbox model: GGX-energy-correct area light (LTC-lite) instead of the gaussian lobe
 - [x] Depth of field (gather blur by CoC; camera `aperture`, `focus`)

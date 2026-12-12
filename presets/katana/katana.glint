@@ -65,10 +65,10 @@ metallic  = 0.75
 roughness = 0.42
 
 [material wrap]
-base      = #121314
+base      = #0a0b0c
 metallic  = 0.0
 roughness = 0.8
-pattern   = diamonds(0.03, #4a4c52)
+pattern   = diamonds(0.024, #9a9ca4)
 
 # ---------- sword (local x axis = blade length, tip at -x) ----------
 
