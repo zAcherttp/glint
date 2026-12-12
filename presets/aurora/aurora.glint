@@ -1,0 +1,145 @@
+# Aurora: curtains of light over a frozen lake between dark peaks. The still ice mirrors them (SSR);
+# rising particle streaks make the rays, emissive ribbons light the snow green.
+
+[preset]
+name        = "aurora"
+author      = "glint"
+description = "Aurora curtains over a mirror lake between dark peaks."
+version     = 1
+
+[render]
+mode            = half
+fps             = 30
+scale           = auto
+exposure        = 1.0
+tonemap         = agx
+bloom           = 0.7
+bloom_threshold = 0.7
+ao              = 0.6
+ao_radius       = 0.4
+gi              = 0.3
+ssr             = 1
+ssr_dist        = 24
+contrast        = 1.1
+saturation      = 1.2
+vignette        = 0.45
+
+[environment]
+background     = #02040a
+sky_background = on
+sky_top        = #02040c
+sky_horizon    = #04080e
+ground         = #02030a
+ambient        = 0.15
+
+[camera]
+fov      = 50
+eye      = 0 0.22 3.2
+eye.anim = sine(0.025, 0.3 0.04 0)
+target   = 0 0.75 -4
+
+[material ice]
+base      = #0a0f16
+metallic  = 0.0
+roughness = 0.04
+
+[material snow]
+base      = #8c96a8
+roughness = 0.9
+pattern   = noise(0.3, 0.4)
+
+[material rock]
+base      = #2a3242
+roughness = 0.85
+pattern   = noise(0.18, 0.6)
+
+[material curtain_green]
+base              = #000000
+roughness         = 1.0
+emissive          = #2dff9a
+emissive_strength = 3.0
+emissive_strength.anim = sine(0.07, 0.4)
+pattern           = curtain(1.2, 0.35, 1.6)
+
+[material curtain_violet]
+base              = #000000
+roughness         = 1.0
+emissive          = #8a4dff
+emissive_strength = 2.0
+emissive_strength.anim = sine(0.05, 0.3)
+pattern           = curtain(0.9, 0.25, 1.2)
+
+# ---------- land ----------
+
+[mesh lake]
+geometry = plane(40, 40)
+material = ice
+
+[mesh peak_a]
+geometry = cone(1.6, 1.9, 7)
+material = rock
+position = -5.6 0.95 -8
+
+[mesh peak_b]
+geometry = cone(1.4, 1.3, 6)
+material = rock
+position = -3.6 0.65 -9.5
+
+[mesh peak_c]
+geometry = cone(1.2, 1.1, 7)
+material = rock
+position = 4.4 0.55 -7.6
+
+[mesh peak_d]
+geometry = cone(1.8, 2.1, 6)
+material = rock
+position = 6.4 1.05 -9.5
+
+# ---------- aurora: thin curved sheets, rippling ----------
+
+[mesh curtain_a]
+geometry      = sweep([0 0, 1.6 0, 1.6 0.004, 0 0.004], arc(16, 2.2), 0, 0)
+material      = curtain_green
+position      = 0 1.0 -10
+rotation      = -90 18 0
+rotation.anim = sine(0.04, 0 6 0)
+position.anim = drift(0.05, 0.3)
+cast_shadow   = off
+
+[mesh curtain_b]
+geometry      = sweep([0 0, 1.2 0, 1.2 0.004, 0 0.004], arc(13, -1.6), 0, 0)
+material      = curtain_violet
+position      = 1.5 2.4 -11
+rotation      = -90 -10 0
+rotation.anim = sine(0.03, 0 5 0)
+cast_shadow   = off
+
+[light moon]
+type      = directional
+direction = -0.4 -0.35 -1
+color     = #8fa6e8
+intensity = 0.7
+
+# rays: slow streaks rising out of the curtain line, green fading to violet
+[particles rays]
+emitter     = box(0 1.6 -10, 7 0.2 0.3)
+rate        = 45
+life        = 2.6
+velocity    = 0 0.35 0
+spread      = 0.03
+gravity     = 0 0.05 0
+size        = 1
+stretch     = 1.6
+color_start = #2dff9a * 1.1
+color_end   = #8a4dff * 0.3
+
+# stars
+[particles stars]
+emitter     = box(0 9 -20, 22 2.5 0.5)
+rate        = 60
+life        = 30
+velocity    = 0 0 0
+spread      = 0.0
+size        = 1
+color_start = #dfe6ff * 0.9
+color_end   = #dfe6ff * 0.9

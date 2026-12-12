@@ -224,6 +224,13 @@ pub enum Pattern {
         axis: usize,
         scale: f32,
     },
+    /// aurora-style emission on a sheet: animated vertical rays along object x, a bright lower edge fading up
+    /// object z over `height` to nothing at the top (pair with a thin `sweep` sheet and a black base)
+    Curtain {
+        scale: f32,
+        speed: f32,
+        height: f32,
+    },
     WaveLine {
         axis: usize,
         freq: f32,
@@ -516,6 +523,7 @@ fn parse_pattern(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Pattern {
                 Pattern::None
             }
         },
+        "curtain" => Pattern::Curtain { scale: n(0, 1.0).max(1e-3), speed: n(1, 0.3), height: n(2, 1.0).max(1e-3) },
         "wave_line" => Pattern::WaveLine {
             axis: axis_of(a.first()),
             freq: n(1, 8.0),

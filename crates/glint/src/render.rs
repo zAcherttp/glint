@@ -1013,6 +1013,15 @@ fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32) -> Surf {
             let f = 0.6 * (0.5 + 0.5 * (u * 2.0 * PI).sin()) + 0.4 * (0.5 + 0.5 * (u * 5.3 + 1.3).sin());
             s.base = s.base.lerp(*color2, f);
         }
+        Pattern::Curtain { scale, speed, height } => {
+            let (u, h, ts) = (op.x / scale, (op.z / height).clamp(0.0, 1.0), t * speed);
+            // fine rays drifting sideways, slow folds brightening and dimming, a sharp lower edge fading upward
+            let rays = noise3(v3(u * 6.0 + ts * 0.7, ts * 0.3, 0.5));
+            let folds = noise3(v3(u * 0.8 - ts * 0.2, 3.7, ts * 0.1));
+            let fade = smoothstep(0.0, 0.05, h) * (-3.0 * h).exp() * (1.0 - h) * (1.0 - h);
+            let k = fade * (0.25 + 1.5 * rays * rays) * (0.3 + 1.4 * folds);
+            s.emit_map *= k;
+        }
         Pattern::Caustics { scale, speed, color } => {
             s.sunlit += *color * caustic(op.x / scale, op.z / scale, t * speed);
         }
@@ -1160,7 +1169,16 @@ fn shade(
                     att *= smoothstep(l.cos_cone, l.cos_cone + (1.0 - l.cos_cone) * 0.3, (-ldir).dot(l.dir));
                     att *= sh();
                 }
-                col += (diff_c * (nl / PI) + ggx(n, v, ldir, rough, f0)) * l.radiance * att;
+                // sphere light (emissive proxies, `soft` point lights): widen the lobe by the light's angular
+                // radius and renormalise (Karis 2013), so a big emitter reflects as a broad glow, not a pinpoint
+                let spec = if l.soft > 0.0 {
+                    let a = rough * rough;
+                    let aw = (a + l.soft / (2.0 * dist.max(1e-4))).min(1.0);
+                    ggx(n, v, ldir, aw.sqrt(), f0) * ((a / aw) * (a / aw))
+                } else {
+                    ggx(n, v, ldir, rough, f0)
+                };
+                col += (diff_c * (nl / PI) + spec) * l.radiance * att;
             }
             LightKind::Softbox => {
                 let ld = (l.pos - p).norm();
@@ -1551,7 +1569,8 @@ fn glass(scene: &Scene, fe: &FrameEval, gl: &GBuf, i: usize, behind: V3) -> V3 {
         };
         spec += ggx(n, v, ldir, rough, V3::splat(0.04)) * rad;
     }
-    behind * (m.base * (m.transmission * (1.0 - f))) + spec + m.emissive * fe.strength[gl.mat[i] as usize]
+    let s = surface(m, gl.opos[i], gl.uv[i], fe.t);
+    behind * (m.base * (m.transmission * (1.0 - f))) + spec + m.emissive * s.emit_map * fe.strength[gl.mat[i] as usize]
 }
 
 /// Camera basis for ray generation: (forward, right * tan * aspect, up * tan).

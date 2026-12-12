@@ -112,6 +112,10 @@ faces the camera on an unrotated mesh; y lays it on a floor) onto the object, re
 and multiplies `base` (set `base = #ffffff` for the image's own colours). PNGs must not be interlaced and JPEGs must
 not be progressive; the path is relative to the preset file.
 
+One emission pattern: `curtain(scale, speed, height)` modulates `emissive` only, for aurora sheets. Along local x it
+draws thin drifting rays (period about `scale`/6) over slow folds; up local z it fades in over the bottom 5% and
+dies out by `height`. Build the sheet so its local z points up (e.g. a thin `sweep` rotated by -90 about x).
+
 ## Geometry builders
 `box(w,h,d)`, `sphere(r,seg)`, `torus(R,r,seg,sides)`, `cylinder(r,h,seg)`, `cone(r,h,seg)`, `plane(w,d)`,
 `capsule(r,h,seg)`, `lathe(profile, seg)`, `extrude(profile, depth)`, `sweep(profile, curve, twist, taper)`,

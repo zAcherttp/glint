@@ -78,7 +78,9 @@ maps: TAA averages the shimmer of distant texels.
 - BRDF: GGX specular + Lambert diffuse, Schlick Fresnel, metallic/roughness workflow (matches glTF).
 - Lights: directional, point, spot, **softbox** (a rectangle light). Softbox specular uses the
   "representative point" trick (closest point on the rectangle to the reflection ray) so polished metal shows a
-  long streak highlight. That streak is the main look of the katana.
+  long streak highlight. That streak is the main look of the katana. Point and spot lights with a `soft` radius
+  treat the light as a sphere (Karis): roughness is widened by radius/(2·distance) and the lobe renormalised, so
+  close glossy highlights grow instead of shrinking to a hot pixel.
 - **Emissive proxies:** every emissive mesh automatically gets a point light at its centroid,
   colour = emissive x strength x area factor, no shadow. Cheap way for a glowing part to light its surroundings
   (the red collar tinting the blade).
