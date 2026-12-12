@@ -228,6 +228,7 @@ Screensaver behaviour: any key exits (once raw input exists), `--cycle` rotates 
 platform/   term size, raw mode, write, time, signals   (only OS-touching code)
 math/       vec, mat4, quat, simd helpers, noise, halton, blue noise
 geo/        mesh struct, builders, OBJ loader; gltf/ glTF 2.0 loader with a minimal JSON parser
+web/        (crate glint-web) C-ABI wasm module for the browser gallery in /web
 png/        snapshot writer and texture reader; inflate/ DEFLATE + zlib decoder; jpeg/ baseline JPEG decoder
 scene/      nodes, materials, lights, camera, animation tracks, particles
 render/     raster, shadow, light, ao, gi, taa, post

@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "glint-web"
+version = "0.1.0"
+dependencies = [
+ "glintfx",
+]
+
+[[package]]
 name = "glintfx"
 version = "0.1.0"
 dependencies = [

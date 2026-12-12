@@ -25,6 +25,7 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo clippy --release -p glintfx --no-default-features --target wasm32-unknown-unknown -- -D warnings
+          cargo build --release -p glint-web --target wasm32-unknown-unknown
       - name: upload golden diffs on failure
         if: failure()
         uses: actions/upload-artifact@v7

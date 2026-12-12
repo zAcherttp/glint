@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>glint presets</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c0d; color: #c8ccd2; font: 14px ui-monospace, Menlo, Consolas, monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 12px; align-items: center; padding: 8px 12px; }
+  header a { color: #8fa3c0; }
+  select { background: #16181b; color: inherit; border: 1px solid #2a2e33; padding: 2px 6px; font: inherit; }
+  canvas { flex: 1; width: 100%; min-height: 0; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<header>
+  <strong>glint</strong>
+  <select id="preset" aria-label="preset"></select>
+  <span>the same engine and cells as the terminal, compiled to WebAssembly</span>
+  <a href="https://github.com/zAcherttp/glint">source</a>
+</header>
+<canvas id="screen"></canvas>
+<script type="module">
+  import { start } from './glint.js';
+  start(document.getElementById('screen'), document.getElementById('preset')).catch((e) => {
+    document.body.insertAdjacentText('beforeend', 'could not start: ' + e + ' (build with web/build.sh, then serve web/ over http)');
+  });
+</script>
+</body>
+</html>

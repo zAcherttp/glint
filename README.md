@@ -85,6 +85,12 @@ Flags: `--mode half|quad|braille|halftone|ascii`, `--color truecolor|256|16`, `-
 `--size COLSxROWS`, `--stats`, `--cycle SECONDS`, `--time-scale X`, and `--set SECTION:KEY=VALUE` (repeatable) to
 override any preset key without editing the file: `glint orbs --set render:ssr=1 --set "material gold:base=#20ff40"`.
 
+## In the browser
+
+`web/` is a preset gallery: the same engine and cells, compiled to WebAssembly (no bindgen, ~340 KB) and drawn
+on a canvas. `sh web/build.sh`, then serve the folder (`python3 -m http.server -d web 8000`) and open
+http://localhost:8000. Single-threaded, a 160x45-cell frame takes about 20 ms.
+
 ## Docs
 - [docs/ENGINE.md](docs/ENGINE.md): pipeline and design
 - [docs/ROADMAP.md](docs/ROADMAP.md): what's next, including the port to Blood

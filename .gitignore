@@ -2,3 +2,4 @@
 /shots
 *.actual.ppm
 .DS_Store
+/web/glint_web.wasm

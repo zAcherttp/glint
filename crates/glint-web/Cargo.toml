@@ -1,0 +1,15 @@
+[package]
+name = "glint-web"
+description = "glintfx compiled to WebAssembly for the browser preset gallery (C ABI, no bindgen)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+glintfx = { path = "../glint", default-features = false }
