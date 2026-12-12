@@ -536,7 +536,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         let seed = s
             .kind
             .bytes()
-            .chain([b':'])
+            .chain(*b":")
             .chain(s.name.bytes())
             .fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
         match s.kind.as_str() {
