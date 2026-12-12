@@ -1,9 +1,37 @@
 //! Cells -> ANSI byte stream. Only changed cells are sent, SGR state is cached, frames are wrapped in
 //! synchronized-output markers so they never tear.
 
-use crate::glyph::{index16, index256, Cell};
+use crate::glyph::{index16, index256, Cell, QUAD};
 use crate::scene::ColorDepth;
 use std::fmt::Write;
+
+fn close(a: [u8; 3], b: [u8; 3], t: u8) -> bool {
+    a.iter().zip(b.iter()).all(|(x, y)| x.abs_diff(*y) <= t)
+}
+
+/// Quadrant mask of a block glyph (bit k lit = quadrant k: top-left, top-right, bottom-left, bottom-right).
+fn quad_mask(ch: char) -> Option<usize> {
+    if ch != ' ' && !('\u{2580}'..='\u{259f}').contains(&ch) {
+        return None;
+    }
+    QUAD.iter().position(|&q| q == ch)
+}
+
+/// Whether two cells look the same on screen, colours within `t`. Block glyphs compare quadrant by quadrant,
+/// so `▀` in fg A over bg B matches `▄` in fg B over bg A.
+pub fn looks_same(a: &Cell, b: &Cell, t: u8) -> bool {
+    if a.ch != b.ch {
+        if let (Some(ma), Some(mb)) = (quad_mask(a.ch), quad_mask(b.ch)) {
+            return (0..4).all(|k| {
+                let ca = if ma >> k & 1 == 1 { a.fg } else { a.bg };
+                let cb = if mb >> k & 1 == 1 { b.fg } else { b.bg };
+                close(ca, cb, t)
+            });
+        }
+        return false;
+    }
+    close(a.bg, b.bg, t) && (!a.uses_fg() || close(a.fg, b.fg, t))
+}
 
 /// Synchronized-output begin (DEC mode 2026): the terminal shows the frame only once it is complete.
 const SYNC_BEGIN: &str = "\x1b[?2026h";
@@ -39,18 +67,11 @@ impl Presenter {
     }
 
     fn close(a: [u8; 3], b: [u8; 3], t: u8) -> bool {
-        a.iter().zip(b.iter()).all(|(x, y)| x.abs_diff(*y) <= t)
+        close(a, b, t)
     }
 
     fn changed(&self, old: &Option<Cell>, new: &Cell) -> bool {
-        let Some(o) = old else { return true };
-        if o.ch != new.ch {
-            return true;
-        }
-        if !Self::close(o.bg, new.bg, self.threshold) {
-            return true;
-        }
-        new.uses_fg() && !Self::close(o.fg, new.fg, self.threshold)
+        old.as_ref().is_none_or(|o| !looks_same(o, new, self.threshold))
     }
 
     /// SGR parameters for one colour (no CSI prefix or final `m`).
@@ -86,6 +107,17 @@ impl Presenter {
                 let mut c = cells[i];
                 if !self.changed(&self.prev[i], &c) {
                     continue;
+                }
+                // a two-colour block glyph can go out as its complement with the colours swapped (`▀` A/B =
+                // `▄` B/A): take whichever orientation reuses more of the current pen colours
+                if let Some(m) = quad_mask(c.ch).filter(|&m| m != 0 && m != 15) {
+                    let t = self.threshold;
+                    let pen = |p: Option<[u8; 3]>, x: [u8; 3]| p.is_some_and(|p| close(p, x, t)) as u32;
+                    let keep = pen(self.cur_bg, c.bg) + pen(self.cur_fg, c.fg);
+                    let flip = pen(self.cur_bg, c.fg) + pen(self.cur_fg, c.bg);
+                    if flip > keep {
+                        c = Cell { ch: QUAD[15 - m], fg: c.bg, bg: c.fg };
+                    }
                 }
                 match cursor {
                     Some((cx, cy)) if cy == y && cx == x => {}

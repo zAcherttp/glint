@@ -259,109 +259,112 @@ impl Glypher {
             });
             return;
         }
-        out.clear();
-        out.reserve(self.cols * self.rows);
-        for cy in 0..self.rows {
-            for cx in 0..self.cols {
-                let cell = match cfg.mode {
-                    Mode::Half => {
-                        let (t, b) = (sample(cx, cy * 2), sample(cx, cy * 2 + 1));
-                        let (dt, db) = (dith(cx, cy * 2), dith(cx, cy * 2 + 1));
-                        let (t, b) = (posterize(t, bg, cfg.levels, dt), posterize(b, bg, cfg.levels, db));
-                        let tq = quant(t, depth, dt);
-                        let bq = quant(b, depth, db);
-                        if tq == bq {
-                            Cell { ch: ' ', fg: tq, bg: bq }
-                        } else {
-                            Cell { ch: '\u{2580}', fg: tq, bg: bq }
-                        }
+        let cell_at = |cx: usize, cy: usize| -> Cell {
+            match cfg.mode {
+                Mode::Half => {
+                    let (t, b) = (sample(cx, cy * 2), sample(cx, cy * 2 + 1));
+                    let (dt, db) = (dith(cx, cy * 2), dith(cx, cy * 2 + 1));
+                    let (t, b) = (posterize(t, bg, cfg.levels, dt), posterize(b, bg, cfg.levels, db));
+                    let tq = quant(t, depth, dt);
+                    let bq = quant(b, depth, db);
+                    if tq == bq {
+                        Cell { ch: ' ', fg: tq, bg: bq }
+                    } else {
+                        Cell { ch: '\u{2580}', fg: tq, bg: bq }
                     }
-                    Mode::Quad => {
-                        let mut px = [V3::ZERO; 4];
-                        for (k, p) in px.iter_mut().enumerate() {
-                            let (x, y) = (cx * 2 + (k & 1), cy * 2 + (k >> 1));
-                            *p = posterize(sample(x, y), bg, cfg.levels, dith(x, y));
-                        }
-                        let (mask, fg, bgc) = fit_quad(&px);
-                        let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
-                        if mask == 0 || fq == bq {
-                            Cell { ch: ' ', fg: bq, bg: bq }
-                        } else {
-                            Cell { ch: QUAD[mask as usize], fg: fq, bg: bq }
-                        }
+                }
+                Mode::Quad => {
+                    let mut px = [V3::ZERO; 4];
+                    for (k, p) in px.iter_mut().enumerate() {
+                        let (x, y) = (cx * 2 + (k & 1), cy * 2 + (k >> 1));
+                        *p = posterize(sample(x, y), bg, cfg.levels, dith(x, y));
                     }
-                    Mode::Braille => {
-                        // two-colour cell: dots carry the brighter cluster, the cell background the darker
-                        // one, so colour fills the whole cell and the dots add 2x4 detail
-                        let mut px = [V3::ZERO; 8];
-                        for (k, p) in px.iter_mut().enumerate() {
-                            let (x, y) = (cx * 2 + (k & 1), cy * 4 + (k >> 1));
-                            *p = posterize(sample(x, y), bg, cfg.levels, dith(x, y));
-                        }
-                        let (bits, fg, bgc) = fit_braille(&px);
-                        let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
-                        if bits == 0 || fq == bq {
-                            Cell { ch: ' ', fg: bq, bg: bq }
-                        } else {
-                            Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg: fq, bg: bq }
-                        }
+                    let (mask, fg, bgc) = fit_quad(&px);
+                    let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
+                    if mask == 0 || fq == bq {
+                        Cell { ch: ' ', fg: bq, bg: bq }
+                    } else {
+                        Cell { ch: QUAD[mask as usize], fg: fq, bg: bq }
                     }
-                    Mode::Halftone => {
-                        // braille dot bit layout: (col, row) -> bit
-                        const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
-                        let mut bits = 0u8;
-                        let mut on_sum = V3::ZERO;
-                        let mut n_on = 0.0;
-                        let mut all = 0.0;
-                        let bgl = bg.luma();
-                        for dy in 0..4 {
-                            for dx in 0..2 {
-                                let (x, y) = (cx * 2 + dx, cy * 4 + dy);
-                                let c = sample(x, y);
-                                // brightness above the background drives dot coverage
-                                let l = ((c.luma() - bgl) / (1.0 - bgl)).clamp(0.0, 1.0);
-                                all += l;
-                                let thr = halftone(x, y, cfg.halftone_angle, cfg.halftone_cell);
-                                // gamma lift so dark midtones still get some dots
-                                if l.powf(0.75) > thr {
-                                    bits |= BITS[dy][dx];
-                                    on_sum += c;
-                                    n_on += 1.0;
-                                }
+                }
+                Mode::Braille => {
+                    // two-colour cell: dots carry the brighter cluster, the cell background the darker
+                    // one, so colour fills the whole cell and the dots add 2x4 detail
+                    let mut px = [V3::ZERO; 8];
+                    for (k, p) in px.iter_mut().enumerate() {
+                        let (x, y) = (cx * 2 + (k & 1), cy * 4 + (k >> 1));
+                        *p = posterize(sample(x, y), bg, cfg.levels, dith(x, y));
+                    }
+                    let (bits, fg, bgc) = fit_braille(&px);
+                    let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
+                    if bits == 0 || fq == bq {
+                        Cell { ch: ' ', fg: bq, bg: bq }
+                    } else {
+                        Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg: fq, bg: bq }
+                    }
+                }
+                Mode::Halftone => {
+                    // braille dot bit layout: (col, row) -> bit
+                    const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+                    let mut bits = 0u8;
+                    let mut on_sum = V3::ZERO;
+                    let mut n_on = 0.0;
+                    let mut all = 0.0;
+                    let bgl = bg.luma();
+                    for dy in 0..4 {
+                        for dx in 0..2 {
+                            let (x, y) = (cx * 2 + dx, cy * 4 + dy);
+                            let c = sample(x, y);
+                            // brightness above the background drives dot coverage
+                            let l = ((c.luma() - bgl) / (1.0 - bgl)).clamp(0.0, 1.0);
+                            all += l;
+                            let thr = halftone(x, y, cfg.halftone_angle, cfg.halftone_cell);
+                            // gamma lift so dark midtones still get some dots
+                            if l.powf(0.75) > thr {
+                                bits |= BITS[dy][dx];
+                                on_sum += c;
+                                n_on += 1.0;
                             }
                         }
-                        if bits == 0 {
-                            Cell { ch: ' ', fg: bg8, bg: bg8 }
-                        } else {
-                            let mean = on_sum / n_on;
-                            // dots are small: brighten so coverage * brightness ~ source brightness
-                            let target = (all / 8.0) / (n_on / 8.0);
-                            let ml = mean.luma().max(1e-4);
-                            let gain = (target.max(ml) / ml).min(1.0 / mean.max_c().max(1e-4)).max(1.0);
-                            let fg = quant(mean * gain.min(2.5), depth, 0.5);
-                            Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg, bg: bg8 }
-                        }
                     }
-                    Mode::Shape | Mode::Sixel | Mode::Kitty => unreachable!("handled above"),
-                    Mode::Ascii => {
-                        let ramp = &cfg.ramp;
-                        let c = sample(cx, cy);
-                        let l = ((c.luma() - bg.luma()) / (1.0 - bg.luma())).clamp(0.0, 1.0);
-                        let k = ((l.powf(0.8) + (dith(cx, cy) - 0.5) / ramp.len() as f32) * (ramp.len() - 1) as f32)
-                            .round()
-                            .clamp(0.0, (ramp.len() - 1) as f32) as usize;
-                        if ramp[k] == ' ' {
-                            Cell { ch: ' ', fg: bg8, bg: bg8 }
-                        } else {
-                            let ml = c.max_c().max(1e-4);
-                            let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, l).max(0.4), depth, 0.5);
-                            Cell { ch: ramp[k], fg, bg: bg8 }
-                        }
+                    if bits == 0 {
+                        Cell { ch: ' ', fg: bg8, bg: bg8 }
+                    } else {
+                        let mean = on_sum / n_on;
+                        // dots are small: brighten so coverage * brightness ~ source brightness
+                        let target = (all / 8.0) / (n_on / 8.0);
+                        let ml = mean.luma().max(1e-4);
+                        let gain = (target.max(ml) / ml).min(1.0 / mean.max_c().max(1e-4)).max(1.0);
+                        let fg = quant(mean * gain.min(2.5), depth, 0.5);
+                        Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg, bg: bg8 }
                     }
-                };
-                out.push(cell);
+                }
+                Mode::Shape | Mode::Sixel | Mode::Kitty => unreachable!("handled above"),
+                Mode::Ascii => {
+                    let ramp = &cfg.ramp;
+                    let c = sample(cx, cy);
+                    let l = ((c.luma() - bg.luma()) / (1.0 - bg.luma())).clamp(0.0, 1.0);
+                    let k = ((l.powf(0.8) + (dith(cx, cy) - 0.5) / ramp.len() as f32) * (ramp.len() - 1) as f32)
+                        .round()
+                        .clamp(0.0, (ramp.len() - 1) as f32) as usize;
+                    if ramp[k] == ' ' {
+                        Cell { ch: ' ', fg: bg8, bg: bg8 }
+                    } else {
+                        let ml = c.max_c().max(1e-4);
+                        let fg = quant(c * (1.0 / ml).min(3.0) * smoothstep(0.0, 0.3, l).max(0.4), depth, 0.5);
+                        Cell { ch: ramp[k], fg, bg: bg8 }
+                    }
+                }
             }
-        }
+        };
+        // every cell depends only on its own source pixels: rows go to the thread pool
+        out.clear();
+        out.resize(self.cols * self.rows, Cell::BLANK);
+        crate::render::par_rows(out, self.cols, |cy, row| {
+            for (cx, c) in row.iter_mut().enumerate() {
+                *c = cell_at(cx, cy);
+            }
+        });
     }
 }
 

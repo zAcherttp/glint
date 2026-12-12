@@ -4,7 +4,7 @@
 use glintfx::glyph::{color16, color256, Cell, Glypher};
 use glintfx::present::Presenter;
 use glintfx::render::{self, Renderer};
-use glintfx::scene::ColorDepth;
+use glintfx::scene::{ColorDepth, Mode};
 use std::path::Path;
 
 struct Vt {
@@ -96,14 +96,17 @@ impl Vt {
     }
 }
 
-fn close(a: [u8; 3], b: [u8; 3], t: u8) -> bool {
-    a.iter().zip(b.iter()).all(|(x, y)| x.abs_diff(*y) <= t)
+fn check(preset: &str, depth: ColorDepth) {
+    check_mode(preset, depth, None);
 }
 
-fn check(preset: &str, depth: ColorDepth) {
+fn check_mode(preset: &str, depth: ColorDepth, mode: Option<Mode>) {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets").join(preset).join(format!("{preset}.glint"));
     let mut scene = glintfx::load_preset_file(&file).unwrap();
     scene.render.color = depth;
+    if let Some(m) = mode {
+        scene.render.mode = m;
+    }
     scene.render.scale = Some(0.5);
     let (cols, rows) = (48, 16);
     let (px, py, pa) = glintfx::glyph::cell_pixels(scene.render.mode);
@@ -118,9 +121,7 @@ fn check(preset: &str, depth: ColorDepth) {
         Glypher { cols, rows }.build(&r.out, r.w, r.h, &scene.render, bg, &mut cells);
         vt.feed(p.encode(&cells, depth));
         for (i, (want, got)) in cells.iter().zip(&vt.screen).enumerate() {
-            let ok = want.ch == got.ch
-                && close(want.bg, got.bg, p.threshold)
-                && (!want.uses_fg() || close(want.fg, got.fg, p.threshold));
+            let ok = glintfx::present::looks_same(want, got, p.threshold);
             assert!(ok, "{preset} {depth:?} frame {k} cell {i}: want {want:?}, screen has {got:?}");
         }
     }
@@ -150,4 +151,10 @@ fn unchanged_frame_sends_nothing() {
     changed[5].fg = [0, 255, 0];
     let s = p.encode(&changed, ColorDepth::True).to_string();
     assert!(s.starts_with("\x1b[?2026h") && s.ends_with("\x1b[?2026l"), "{s:?}");
+}
+
+#[test]
+fn stream_reproduces_frames_quadrant() {
+    check_mode("orbs", ColorDepth::True, Some(Mode::Quad));
+    check_mode("katana", ColorDepth::C256, Some(Mode::Quad));
 }

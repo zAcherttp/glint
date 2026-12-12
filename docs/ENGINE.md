@@ -181,6 +181,9 @@ Colour depth profiles: `truecolor`, `256` (6x6x6 cube + greys, dithered), `16`.
   (3 per sRGB channel), so slow noise does not repaint the screen.
 - A colour within the threshold of the current pen is drawn with the pen (fewer SGR codes in gradients); fg and
   bg share one SGR when both change.
+- Block glyphs are compared by what they show, quadrant by quadrant, and a two-colour block can go out as its
+  complement with the colours swapped (`▀` A over B = `▄` B over A): the encoder picks the orientation that reuses
+  more of the current pen. 14-31% fewer bytes per frame in half and quadrant modes.
 - Cursor moves only when a run is skipped: relative `CSI n C` on the same row, absolute `CSI y;x H` otherwise.
 - Wrap in synchronized output `ESC[?2026h ... ESC[?2026l` so the frame never tears.
 - One buffered `write()` per frame; nothing at all when no cell changed. Frame pacing waits on terminal input

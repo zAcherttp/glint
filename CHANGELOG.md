@@ -33,6 +33,8 @@
 - Lens effects: `streaks` (anamorphic), `flare` (ghosts), `chroma` (chromatic aberration); all off by default.
 - DEFLATE encoder (hash-chain LZ77, dynamic Huffman): snapshot PNGs use filtered rows and real compression,
   kitty frames go out as PNG at 5-45% of the raw size.
+- Presenter swaps block glyphs for their complements to reuse the current pen colours: 14-31% fewer bytes.
+- Glyph stage runs every mode on the thread pool (quadrant 2.5 -> 0.6 ms at 240x70).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.
 - glTF normal maps (`normalTexture` with `scale`); tangents derived from UVs, applied in the G-buffer pass.
