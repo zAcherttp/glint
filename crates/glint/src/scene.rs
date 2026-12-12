@@ -136,10 +136,13 @@ impl std::fmt::Debug for Texture {
 impl Texture {
     /// Load a PNG (sRGB) as linear RGB; alpha is dropped.
     pub fn load(path: &Path) -> Result<Texture, String> {
-        let img = crate::png::read(path)?;
+        Ok(Texture::from_rgba(&crate::png::read(path)?))
+    }
+    /// Convert decoded sRGB pixels to a linear texture.
+    pub fn from_rgba(img: &crate::png::Rgba) -> Texture {
         let lut: Vec<f32> = (0..256).map(|i| crate::math::srgb_to_linear(i as f32 / 255.0)).collect();
         let px = img.px.iter().map(|p| v3(lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize])).collect();
-        Ok(Texture { w: img.w, h: img.h, px })
+        Texture { w: img.w, h: img.h, px }
     }
     /// Bilinear sample, repeating; one unit of `u` / `v` spans the image once (`v` runs down).
     pub fn sample(&self, u: f32, v: f32) -> V3 {
@@ -227,6 +230,8 @@ pub struct Material {
     pub pattern: Pattern,
     /// 0 = opaque; > 0 = thin glass passing this fraction of the light behind it (tinted by `base`)
     pub transmission: f32,
+    /// base-colour texture sampled with the mesh's UVs (glTF `baseColorTexture`)
+    pub texture: Option<std::sync::Arc<Texture>>,
 }
 
 impl Material {
@@ -240,6 +245,7 @@ impl Material {
             strength: Track::fixed(V3::ONE),
             pattern: Pattern::None,
             transmission: 0.0,
+            texture: None,
         }
     }
 }
@@ -620,6 +626,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     strength: track1(s, "emissive_strength", 1.0, seed, &mut warn),
                     pattern: s.get("pattern").map(|p| parse_pattern(p, dir, &mut warn)).unwrap_or(Pattern::None),
                     transmission: s.f("transmission", 0.0).clamp(0.0, 1.0),
+                    texture: None,
                 };
                 mat_ix.insert(s.name.clone(), materials.len());
                 materials.push(m);
@@ -650,6 +657,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                             metallic: p.metallic,
                             roughness: p.roughness,
                             emissive: p.emissive,
+                            texture: p.texture.clone(),
                             ..Material::default_grey()
                         });
                     }

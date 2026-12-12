@@ -70,3 +70,16 @@ fn mutated_pngs_never_panic() {
         }
     }
 }
+
+/// A glTF quad with TEXCOORD_0 and a PNG baseColorTexture (all data: URIs) loads its UVs and texture.
+#[test]
+fn gltf_texture_and_uvs() {
+    let g = glintfx::geo::load_model(&data("textured_quad.gltf")).unwrap();
+    assert_eq!(g.tri.len(), 2);
+    assert_eq!(g.uv.len(), g.pos.len(), "one UV per vertex");
+    // first triangle is (0,1,2): uv (0,1) (1,1) (1,0)
+    assert_eq!(&g.uv[..3], &[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]);
+    let tex = g.parts[0].texture.as_ref().expect("baseColorTexture decoded");
+    assert_eq!((tex.w, tex.h), (13, 7));
+    assert_eq!(g.parts[0].metallic, 0.0);
+}

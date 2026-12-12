@@ -103,6 +103,7 @@ struct CV {
     wp: V3,
     n: V3,
     op: V3,
+    uv: [f32; 2],
 }
 
 fn lerp_cv(a: &CV, b: &CV, t: f32) -> CV {
@@ -110,7 +111,8 @@ fn lerp_cv(a: &CV, b: &CV, t: f32) -> CV {
     for i in 0..4 {
         c[i] = a.c[i] + (b.c[i] - a.c[i]) * t;
     }
-    CV { c, wp: a.wp.lerp(b.wp, t), n: a.n.lerp(b.n, t), op: a.op.lerp(b.op, t) }
+    let uv = [a.uv[0] + (b.uv[0] - a.uv[0]) * t, a.uv[1] + (b.uv[1] - a.uv[1]) * t];
+    CV { c, wp: a.wp.lerp(b.wp, t), n: a.n.lerp(b.n, t), op: a.op.lerp(b.op, t), uv }
 }
 
 /// Sutherland-Hodgman against w >= near.
@@ -137,6 +139,8 @@ pub struct GBuf {
     pub pos: Vec<V3>,
     pub nrm: Vec<V3>,
     pub opos: Vec<V3>,
+    /// texture coordinates (meshes with UVs; 0 elsewhere)
+    pub uv: Vec<[f32; 2]>,
     pub mat: Vec<u16>,
 }
 
@@ -243,6 +247,7 @@ impl Renderer {
             pos: vec![V3::ZERO; n],
             nrm: vec![V3::ZERO; n],
             opos: vec![V3::ZERO; n],
+            uv: vec![[0.0; 2]; n],
             mat: vec![BG; n],
         };
         self.aogi = vec![(1.0, V3::ZERO); n];
@@ -315,6 +320,7 @@ impl Renderer {
                     pos: vec![V3::ZERO; w * h],
                     nrm: vec![V3::ZERO; w * h],
                     opos: vec![V3::ZERO; w * h],
+                    uv: vec![[0.0; 2]; w * h],
                     mat: vec![BG; w * h],
                 };
             }
@@ -624,7 +630,8 @@ fn raster_gbuf(
         let parts = !node.part_mats.is_empty() && geo.part.len() == geo.tri.len();
         for (ti, t) in geo.tri.iter().enumerate() {
             let mat = if parts { node.part_mats[geo.part[ti] as usize] } else { node.material } as u16;
-            let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k] };
+            let uv = |k: usize| geo.uv.get(k).copied().unwrap_or([0.0; 2]);
+            let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k], uv: uv(k) };
             let tri = [mk(t[0] as usize), mk(t[1] as usize), mk(t[2] as usize)];
             if tri.iter().all(|v| v.c[3] < near) {
                 continue;
@@ -649,6 +656,10 @@ fn raster_gbuf(
                         g.pos[i] = a.wp * bc[0] + b.wp * bc[1] + c.wp * bc[2];
                         g.nrm[i] = (a.n * bc[0] + b.n * bc[1] + c.n * bc[2]).norm();
                         g.opos[i] = a.op * bc[0] + b.op * bc[1] + c.op * bc[2];
+                        g.uv[i] = [
+                            a.uv[0] * bc[0] + b.uv[0] * bc[1] + c.uv[0] * bc[2],
+                            a.uv[1] * bc[0] + b.uv[1] * bc[1] + c.uv[1] * bc[2],
+                        ];
                         g.mat[i] = mat;
                     }
                 });
@@ -843,7 +854,7 @@ fn ssr(
         return (V3::ZERO, 0.0);
     }
     let m = &scene.materials[g.mat[i] as usize];
-    let rough = surface(m, g.opos[i], 0.0).rough;
+    let rough = surface(m, g.opos[i], g.uv[i], 0.0).rough;
     if rough > 0.6 {
         return (V3::ZERO, 0.0);
     }
@@ -922,8 +933,11 @@ struct Surf {
     sunlit: V3,
 }
 
-fn surface(m: &Material, op: V3, t: f32) -> Surf {
+fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32) -> Surf {
     let mut s = Surf { base: m.base, metal: m.metallic, rough: m.roughness, emit: V3::ZERO, sunlit: V3::ZERO };
+    if let Some(tex) = &m.texture {
+        s.base = s.base * tex.sample(uv[0], uv[1]); // glTF convention: v runs down the image
+    }
     let comp = |a: usize| [op.x, op.y, op.z][a];
     match &m.pattern {
         Pattern::None => {}
@@ -1061,7 +1075,7 @@ fn shade(
     if n.dot(v) < 0.0 {
         n = -n;
     }
-    let s = surface(m, g.opos[i], fe.t);
+    let s = surface(m, g.opos[i], g.uv[i], fe.t);
     let diff_c = s.base * (1.0 - s.metal);
     let f0 = V3::splat(0.04).lerp(s.base, s.metal);
     let rough = s.rough.max(0.03);
@@ -1469,6 +1483,7 @@ fn march_sdfs(
             g.pos[i] = hh.p;
             g.nrm[i] = hh.n;
             g.opos[i] = hh.o;
+            g.uv[i] = [0.0; 2];
             g.mat[i] = hh.m;
         }
     }

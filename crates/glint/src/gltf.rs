@@ -1,11 +1,13 @@
 //! glTF 2.0 geometry loader (`.glb`, or `.gltf` with an external or base64 buffer). Dependency-free.
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
-//! (matrix or TRS) applied. Materials come along as plain PBR factors (`Geo::parts`, one part index per
-//! triangle), used when the preset names no material. Textures, skins and animation are ignored.
+//! (matrix or TRS) applied. Materials come along as PBR factors plus a PNG base-colour texture with
+//! `TEXCOORD_0` UVs (`Geo::parts`, one part index per triangle), used when the preset names no material.
+//! JPEG images, the other texture slots, skins and animation are ignored.
 
 use crate::geo::{Geo, Part};
 use crate::math::{v3, Mat4, V3};
+use crate::scene::Texture;
 use std::path::Path;
 
 // ---------- minimal JSON ----------
@@ -370,6 +372,15 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo, default_part: u16) ->
             Some(na) => Some(doc.floats(na, 3)?),
             None => None,
         };
+        let uvs = match attrs.get("TEXCOORD_0").and_then(Json::idx) {
+            Some(ta) => Some(doc.floats(ta, 2)?),
+            None => None,
+        };
+        // UVs are per vertex for the whole mesh: once any primitive has them, pad the others with zeros
+        let with_uv = uvs.is_some() || !g.uv.is_empty();
+        if with_uv {
+            g.uv.resize(g.pos.len(), [0.0; 2]);
+        }
         let nv = pos.len() / 3;
         let idx = match p.get("indices").and_then(Json::idx) {
             Some(ia) => doc.indices(ia)?,
@@ -388,6 +399,11 @@ fn add_mesh(doc: &Doc, mesh: &Json, m: &Mat4, g: &mut Geo, default_part: u16) ->
             let i0 = g.push_vert(pa, n(a));
             g.push_vert(pb, n(b));
             g.push_vert(pc, n(c));
+            if with_uv {
+                for k in [a, b, c] {
+                    g.uv.push(uvs.as_ref().and_then(|u| u.get(k * 2..k * 2 + 2)).map_or([0.0; 2], |u| [u[0], u[1]]));
+                }
+            }
             g.push_tri(i0, i0 + 1, i0 + 2);
             g.part.push(part);
         }
@@ -433,7 +449,7 @@ pub fn load(path: &Path) -> Result<Geo, String> {
         });
     }
     let doc = Doc { json, buffers };
-    let mut g = Geo { parts: materials(&doc.json), ..Geo::default() };
+    let mut g = Geo { parts: materials(&doc, dir), ..Geo::default() };
     let dp = g.parts.len() as u16; // primitives without a material
     let scene = doc.json.get("scene").and_then(Json::idx).unwrap_or(0);
     let roots: Vec<usize> = match doc.json.get("scenes").and_then(|s| s.at(scene)) {
@@ -462,13 +478,16 @@ pub fn load(path: &Path) -> Result<Geo, String> {
             metallic: 0.0,
             roughness: 0.6,
             emissive: V3::ZERO,
+            texture: None,
         });
     }
     Ok(g.finish())
 }
 
-/// glTF materials as plain PBR factors (textures are ignored). Missing factors take the spec defaults.
-fn materials(json: &Json) -> Vec<Part> {
+/// glTF materials as PBR factors plus the base-colour texture when it is a PNG. Missing factors take the
+/// spec defaults; other textures (and JPEG images) are ignored.
+fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
+    let json = &doc.json;
     let list = json.get("materials").map(Json::arr).unwrap_or(&[]);
     list.iter()
         .take(u16::MAX as usize - 1)
@@ -491,9 +510,32 @@ fn materials(json: &Json) -> Vec<Part> {
                 metallic: f("metallicFactor", 1.0).clamp(0.0, 1.0),
                 roughness: f("roughnessFactor", 1.0).clamp(0.0, 1.0),
                 emissive: v(&e, 0.0) * strength,
+                texture: pbr
+                    .and_then(|p| p.get("baseColorTexture"))
+                    .and_then(|t| t.get("index"))
+                    .and_then(Json::idx)
+                    .and_then(|ti| texture(doc, dir, ti)),
             }
         })
         .collect()
+}
+
+/// Decode glTF texture `ti` (image from a bufferView, a data: URI or a file next to the model); PNG only.
+fn texture(doc: &Doc, dir: &Path, ti: usize) -> Option<std::sync::Arc<Texture>> {
+    let src = doc.json.get("textures")?.at(ti)?.get("source")?.idx()?;
+    let img = doc.json.get("images")?.at(src)?;
+    let bytes = if let Some(bv) = img.get("bufferView").and_then(Json::idx) {
+        let v = doc.json.get("bufferViews")?.at(bv)?;
+        let buf = doc.buffers.get(v.get("buffer")?.idx()?)?;
+        let off = v.get("byteOffset").and_then(Json::idx).unwrap_or(0);
+        buf.get(off..off.checked_add(v.get("byteLength")?.idx()?)?)?.to_vec()
+    } else {
+        match img.get("uri")?.str()? {
+            u if u.starts_with("data:") => base64(u.split_once(',')?.1).ok()?,
+            u => std::fs::read(dir.join(u)).ok()?,
+        }
+    };
+    crate::png::decode(&bytes).ok().map(|i| std::sync::Arc::new(Texture::from_rgba(&i)))
 }
 
 #[cfg(test)]

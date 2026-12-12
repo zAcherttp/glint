@@ -12,6 +12,8 @@ pub struct Geo {
     pub center: V3,
     pub radius: f32,
     pub area: f32,
+    /// per-vertex texture coordinates (empty = none; otherwise one per `pos`)
+    pub uv: Vec<[f32; 2]>,
     /// per-triangle part index into `parts` (empty = one material for the whole mesh)
     pub part: Vec<u16>,
     /// materials that came with a model file (glTF); a mesh section without `material` uses them
@@ -26,6 +28,8 @@ pub struct Part {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: V3,
+    /// decoded base-colour texture (PNG only)
+    pub texture: Option<std::sync::Arc<crate::scene::Texture>>,
 }
 
 impl Geo {
