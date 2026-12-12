@@ -42,6 +42,8 @@
   start of this pass: planet 6.7 -> 4.0 ms, orbs 8.1 -> 5.6, clockwork 6.8 -> 4.8 at 240x70.
 - Shadow lookups through a precomputed affine map, volume phase without `powf` (monolith light 11.1 -> 7.3 ms
   single-threaded); TAA converts the frame to YCoCg once instead of nine times per pixel (3.0 -> 1.8 ms).
+- Presenter writes SGR numbers from a digit table instead of `write!` (encode 0.91 -> 0.52 ms for koi);
+  contact shadows and SSR step clip-space coordinates instead of re-projecting every sample.
 - `GLINT_THREADS` caps the worker threads. `glintfx::bvh`: binned-SAH BVH over world triangles (for ray queries).
 - `--mouse`: exit on mouse movement or clicks as well as keys.
 - Progressive JPEG (successive approximation, restart markers); a truncated file shows the scans it has.

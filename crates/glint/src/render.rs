@@ -1128,10 +1128,11 @@ fn shadow_lookup(sm: &ShadowMap, p: V3, n: V3, rot: f32) -> f32 {
 fn contact_shadow(g: &GBuf, vp: &Mat4, w: usize, h: usize, p: V3, ldir: V3, len: f32, jitter: f32) -> f32 {
     const STEPS: usize = 8;
     let thick = len * 0.5;
+    // projection is linear in homogeneous coordinates: step the clip position instead of re-projecting
+    let ray = ClipRay::new(vp, p, ldir * len);
     for k in 1..=STEPS {
         let t = (k as f32 - jitter) / STEPS as f32;
-        let s = p + ldir * (len * t);
-        let Some((sx, sy, sw)) = to_screen(vp, s, w, h) else { return 1.0 };
+        let Some((sx, sy, sw)) = ray.at(t, w, h) else { return 1.0 };
         if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
             return 1.0;
         }
@@ -1146,6 +1147,40 @@ fn contact_shadow(g: &GBuf, vp: &Mat4, w: usize, h: usize, p: V3, ldir: V3, len:
         }
     }
     1.0
+}
+
+/// A world-space segment `o + d t` in clip space: `vp (o + d t) = c0 + dc t`, so a march needs one reciprocal
+/// per step instead of a 4x4 transform.
+struct ClipRay {
+    c0: [f32; 4],
+    dc: [f32; 4],
+}
+
+impl ClipRay {
+    #[inline]
+    fn new(vp: &Mat4, o: V3, d: V3) -> ClipRay {
+        let c0 = vp.project(o);
+        let m = &vp.m;
+        let dc = [
+            m[0] * d.x + m[4] * d.y + m[8] * d.z,
+            m[1] * d.x + m[5] * d.y + m[9] * d.z,
+            m[2] * d.x + m[6] * d.y + m[10] * d.z,
+            m[3] * d.x + m[7] * d.y + m[11] * d.z,
+        ];
+        ClipRay { c0, dc }
+    }
+
+    /// Screen position and view depth at `t`, like [`to_screen`] of the point.
+    #[inline]
+    fn at(&self, t: f32, w: usize, h: usize) -> Option<(f32, f32, f32)> {
+        let cw = self.c0[3] + self.dc[3] * t;
+        if cw <= 1e-4 {
+            return None;
+        }
+        let iw = 1.0 / cw;
+        let (cx, cy) = (self.c0[0] + self.dc[0] * t, self.c0[1] + self.dc[1] * t);
+        Some(((cx * iw * 0.5 + 0.5) * w as f32, (0.5 - cy * iw * 0.5) * h as f32, cw))
+    }
 }
 
 #[inline]
@@ -1247,6 +1282,7 @@ fn ssr(
         r = (-v).reflect(n);
     }
     let maxd = scene.render.ssr_dist.max(0.05);
+    let ray = ClipRay::new(vp, p, r);
     const STEPS: usize = 20;
     let j = rng.next();
     let mut prev_t = 0.0f32;
@@ -1254,7 +1290,7 @@ fn ssr(
         // quadratic spacing: fine near the surface, coarse far away
         let f = (k as f32 + j) / STEPS as f32;
         let t = maxd * (0.004 + f * f);
-        let Some((sx, sy, sw)) = to_screen(vp, p + r * t, w, h) else { return (V3::ZERO, 0.0) };
+        let Some((sx, sy, sw)) = ray.at(t, w, h) else { return (V3::ZERO, 0.0) };
         if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
             return (V3::ZERO, 0.0);
         }
@@ -1267,7 +1303,7 @@ fn ssr(
             let mut hit = q;
             for _ in 0..4 {
                 let mid = (lo + hi) * 0.5;
-                let Some((mx, my, mw)) = to_screen(vp, p + r * mid, w, h) else { break };
+                let Some((mx, my, mw)) = ray.at(mid, w, h) else { break };
                 let mq = (my.clamp(0.0, h as f32 - 1.0) as usize) * w + mx.clamp(0.0, w as f32 - 1.0) as usize;
                 if g.depth[mq].is_finite() && mw > g.depth[mq] {
                     hi = mid;

@@ -33,6 +33,47 @@ pub fn looks_same(a: &Cell, b: &Cell, t: u8) -> bool {
     close(a.bg, b.bg, t) && (!a.uses_fg() || close(a.fg, b.fg, t))
 }
 
+/// Decimal digits of 0..=255, precomputed: SGR colours are most of the stream, and `write!` formatting
+/// costs several times more than copying a few bytes.
+const DIGITS: [([u8; 3], u8); 256] = {
+    let mut t = [([0u8; 3], 0u8); 256];
+    let mut i = 0;
+    while i < 256 {
+        let (h, d, o) = ((i / 100) as u8, ((i / 10) % 10) as u8, (i % 10) as u8);
+        t[i] = if i >= 100 {
+            ([b'0' + h, b'0' + d, b'0' + o], 3)
+        } else if i >= 10 {
+            ([b'0' + d, b'0' + o, 0], 2)
+        } else {
+            ([b'0' + o, 0, 0], 1)
+        };
+        i += 1;
+    }
+    t
+};
+
+#[inline]
+fn push_ascii(buf: &mut String, b: &[u8]) {
+    debug_assert!(b.is_ascii());
+    // SAFETY: only ASCII bytes are appended, so the string stays valid UTF-8.
+    unsafe { buf.as_mut_vec().extend_from_slice(b) }
+}
+
+#[inline]
+fn push_u8(buf: &mut String, v: u8) {
+    let (d, n) = &DIGITS[v as usize];
+    push_ascii(buf, &d[..*n as usize]);
+}
+
+#[inline]
+fn push_num(buf: &mut String, v: usize) {
+    if v < 256 {
+        push_u8(buf, v as u8);
+    } else {
+        let _ = write!(buf, "{v}");
+    }
+}
+
 /// Synchronized-output begin (DEC mode 2026): the terminal shows the frame only once it is complete.
 const SYNC_BEGIN: &str = "\x1b[?2026h";
 
@@ -78,10 +119,16 @@ impl Presenter {
     fn sgr(buf: &mut String, c: [u8; 3], fg: bool, depth: ColorDepth) {
         match depth {
             ColorDepth::True => {
-                let _ = write!(buf, "{};2;{};{};{}", if fg { 38 } else { 48 }, c[0], c[1], c[2]);
+                push_ascii(buf, if fg { b"38;2;" } else { b"48;2;" });
+                push_u8(buf, c[0]);
+                buf.push(';');
+                push_u8(buf, c[1]);
+                buf.push(';');
+                push_u8(buf, c[2]);
             }
             ColorDepth::C256 => {
-                let _ = write!(buf, "{};5;{}", if fg { 38 } else { 48 }, index256(c));
+                push_ascii(buf, if fg { b"38;5;" } else { b"48;5;" });
+                push_u8(buf, index256(c));
             }
             ColorDepth::C16 => {
                 let i = index16(c);
@@ -91,7 +138,7 @@ impl Presenter {
                     (false, true) => 40 + i as u32,
                     (false, false) => 100 + (i - 8) as u32,
                 };
-                let _ = write!(buf, "{code}");
+                push_num(buf, code as usize);
             }
         }
     }
@@ -127,11 +174,17 @@ impl Presenter {
                         if n == 1 {
                             self.buf.push_str("\x1b[C");
                         } else {
-                            let _ = write!(self.buf, "\x1b[{n}C");
+                            self.buf.push_str("\x1b[");
+                            push_num(&mut self.buf, n);
+                            self.buf.push('C');
                         }
                     }
                     _ => {
-                        let _ = write!(self.buf, "\x1b[{};{}H", y + 1, x + 1);
+                        self.buf.push_str("\x1b[");
+                        push_num(&mut self.buf, y + 1);
+                        self.buf.push(';');
+                        push_num(&mut self.buf, x + 1);
+                        self.buf.push('H');
                     }
                 }
                 // a colour within the threshold of the current pen is drawn with the pen: smooth
