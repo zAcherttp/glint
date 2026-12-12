@@ -28,7 +28,7 @@ pub struct Part {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: V3,
-    /// decoded base-colour texture (PNG only)
+    /// decoded base-colour texture (PNG or baseline JPEG)
     pub texture: Option<std::sync::Arc<crate::scene::Texture>>,
 }
 

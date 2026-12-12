@@ -1,9 +1,9 @@
 //! glTF 2.0 geometry loader (`.glb`, or `.gltf` with an external or base64 buffer). Dependency-free.
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
-//! (matrix or TRS) applied. Materials come along as PBR factors plus a PNG base-colour texture with
-//! `TEXCOORD_0` UVs (`Geo::parts`, one part index per triangle), used when the preset names no material.
-//! JPEG images, the other texture slots, skins and animation are ignored.
+//! (matrix or TRS) applied. Materials come along as PBR factors plus a base-colour texture (PNG or baseline
+//! JPEG) with `TEXCOORD_0` UVs (`Geo::parts`, one part index per triangle), used when the preset names no
+//! material. The other texture slots, skins and animation are ignored.
 
 use crate::geo::{Geo, Part};
 use crate::math::{v3, Mat4, V3};
@@ -484,8 +484,8 @@ pub fn load(path: &Path) -> Result<Geo, String> {
     Ok(g.finish())
 }
 
-/// glTF materials as PBR factors plus the base-colour texture when it is a PNG. Missing factors take the
-/// spec defaults; other textures (and JPEG images) are ignored.
+/// glTF materials as PBR factors plus the base-colour texture (PNG or baseline JPEG). Missing factors take
+/// the spec defaults; the other texture slots are ignored.
 fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
     let json = &doc.json;
     let list = json.get("materials").map(Json::arr).unwrap_or(&[]);
@@ -520,7 +520,8 @@ fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
         .collect()
 }
 
-/// Decode glTF texture `ti` (image from a bufferView, a data: URI or a file next to the model); PNG only.
+/// Decode glTF texture `ti` (image from a bufferView, a data: URI or a file next to the model): PNG or
+/// baseline JPEG.
 fn texture(doc: &Doc, dir: &Path, ti: usize) -> Option<std::sync::Arc<Texture>> {
     let src = doc.json.get("textures")?.at(ti)?.get("source")?.idx()?;
     let img = doc.json.get("images")?.at(src)?;
@@ -535,7 +536,7 @@ fn texture(doc: &Doc, dir: &Path, ti: usize) -> Option<std::sync::Arc<Texture>> 
             u => std::fs::read(dir.join(u)).ok()?,
         }
     };
-    crate::png::decode(&bytes).ok().map(|i| std::sync::Arc::new(Texture::from_rgba(&i)))
+    Texture::decode(&bytes).ok().map(std::sync::Arc::new)
 }
 
 #[cfg(test)]

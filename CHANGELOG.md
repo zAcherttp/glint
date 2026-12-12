@@ -11,6 +11,7 @@
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
 - Frame-budget governor halves AO/GI rays before it lowers the resolution.
+- Baseline JPEG decoder (any subsampling, restart markers) for glTF textures and `image`.
 - glTF base-colour textures (PNG) with `TEXCOORD_0` UVs interpolated through the rasteriser.
 - PNG textures: dependency-free inflate + PNG reader, `image("file.png", axis, scale)` pattern.
 - `--set SECTION:KEY=VALUE` overrides any preset key from the command line (kept across hot reloads).

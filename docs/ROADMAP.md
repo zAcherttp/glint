@@ -42,7 +42,8 @@ Content
 - [x] glTF PBR factors as materials
 - [x] PNG decoder (inflate, all colour types and filters) and the `image` pattern
 - [x] glTF base-colour textures (PNG) with UVs through the rasteriser
-- [ ] JPEG decoder for glTF textures; normal / roughness maps
+- [x] Baseline JPEG decoder (glTF textures, `image` pattern)
+- [ ] Normal / roughness maps; progressive JPEG
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning

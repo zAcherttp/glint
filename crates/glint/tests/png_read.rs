@@ -83,3 +83,46 @@ fn gltf_texture_and_uvs() {
     assert_eq!((tex.w, tex.h), (13, 7));
     assert_eq!(g.parts[0].metallic, 0.0);
 }
+
+/// Baseline JPEGs from libjpeg (via PIL): 4:4:4, 4:2:2, 4:2:0, greyscale and restart markers, at an odd size.
+/// IDCT rounding differs a little between decoders (measured: mean diff 0.01-0.27 of 255), hence a tolerance.
+#[test]
+fn jpeg_fixtures_decode_close_to_libjpeg() {
+    for name in ["j444", "j422", "j420", "jgray", "jrst"] {
+        let bytes = std::fs::read(data(&format!("{name}.jpg"))).unwrap();
+        let img = glintfx::jpeg::decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((img.w, img.h), (37, 23), "{name}");
+        let want = std::fs::read(data(&format!("{name}.rgba"))).unwrap();
+        let got: Vec<u8> = img.px.iter().flatten().copied().collect();
+        let n = got.len() as f32;
+        let mean = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b) as f32).sum::<f32>() / n;
+        let far = got.iter().zip(&want).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+        // chroma upsampling differs most at sharp colour edges (libjpeg interpolates, this decoder replicates)
+        assert!(mean <= 0.5 && far == 0, "{name}: mean diff {mean:.2}, {far} channels off by > 40");
+    }
+}
+
+#[test]
+fn progressive_jpeg_is_refused_and_mutations_never_panic() {
+    let prog = std::fs::read(data("jprog.jpg")).unwrap();
+    assert!(glintfx::jpeg::decode(&prog).err().is_some_and(|e| e.contains("progressive")));
+    let src = std::fs::read(data("j420.jpg")).unwrap();
+    let mut seed = 0x1234_5678_u32;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for _ in 0..1500 {
+        let mut b = src.clone();
+        for _ in 0..1 + rnd() % 4 {
+            let i = rnd() as usize % b.len();
+            b[i] = rnd() as u8;
+        }
+        let _ = glintfx::jpeg::decode(&b);
+    }
+    for cut in [2, 20, 200, src.len() / 2, src.len() - 2] {
+        let _ = glintfx::jpeg::decode(&src[..cut]);
+    }
+}

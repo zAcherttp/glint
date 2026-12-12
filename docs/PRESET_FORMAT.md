@@ -64,7 +64,7 @@ image height for objects at infinity, 0=off), `focus` (focus distance; default: 
 
 ### `[mesh <name>]`
 `geometry` = builder call or a model path: `"file.obj"`, `"file.glb"` or `"file.gltf"` (glTF: every
-triangle mesh of the default scene, node transforms applied, merged into one mesh; when the section sets no `material`, each primitive keeps its glTF material as PBR factors: base colour, metallic, roughness, emissive with `KHR_materials_emissive_strength`, and the base-colour texture through `TEXCOORD_0` when it is a PNG (JPEG and the other texture slots are ignored). Only the first part's emissive drives a proxy light), `material`, `parent`, `position`, `rotation` (degrees xyz),
+triangle mesh of the default scene, node transforms applied, merged into one mesh; when the section sets no `material`, each primitive keeps its glTF material as PBR factors: base colour, metallic, roughness, emissive with `KHR_materials_emissive_strength`, and the base-colour texture (PNG or baseline JPEG) through `TEXCOORD_0`; the other texture slots are ignored. Only the first part's emissive drives a proxy light), `material`, `parent`, `position`, `rotation` (degrees xyz),
 `scale`, `cast_shadow`, `visible`, plus animation keys.
 
 ### `[light <name>]`
@@ -107,10 +107,10 @@ in the shadow of the first shadowed directional light), `spots(scale, cover, col
 `puddles(scale, cover)` (wet patches: smooth and darker where noise exceeds 1-cover; pair with `ssr`),
 `wave_line(axis, freq, amp, width, color2, offset)` (the hamon line on a blade; the band turns frosty: less metallic, rougher).
 
-One image pattern: `image("file.png", axis, scale)` projects a PNG along `axis` (x, y or z; default z, so it
+One image pattern: `image("file.png", axis, scale)` projects a PNG or baseline JPEG along `axis` (x, y or z; default z, so it
 faces the camera on an unrotated mesh; y lays it on a floor) onto the object, repeating every `scale` units,
-and multiplies `base` (set `base = #ffffff` for the image's own colours). Any PNG that is not interlaced
-works; the path is relative to the preset file.
+and multiplies `base` (set `base = #ffffff` for the image's own colours). PNGs must not be interlaced and JPEGs must
+not be progressive; the path is relative to the preset file.
 
 ## Geometry builders
 `box(w,h,d)`, `sphere(r,seg)`, `torus(R,r,seg,sides)`, `cylinder(r,h,seg)`, `cone(r,h,seg)`, `plane(w,d)`,
