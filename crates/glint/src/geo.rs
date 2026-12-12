@@ -418,31 +418,6 @@ pub fn build(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Geo {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every triangle's stored normals should point the same way as the outward direction
-    /// from the mesh centre (true for these convex builders).
-    fn outward(g: &Geo) -> bool {
-        g.tri.iter().all(|t| {
-            let p = (g.pos[t[0] as usize] + g.pos[t[1] as usize] + g.pos[t[2] as usize]) / 3.0;
-            let n = g.nrm[t[0] as usize] + g.nrm[t[1] as usize] + g.nrm[t[2] as usize];
-            n.dot(p - g.center) >= -1e-4
-        })
-    }
-
-    #[test]
-    fn builders_have_outward_normals() {
-        assert!(outward(&cube(1.0, 2.0, 3.0)));
-        assert!(outward(&sphere(1.0, 16)));
-        assert!(outward(&cylinder(1.0, 2.0, 16)));
-        assert!(outward(&capsule(0.5, 1.0, 16)));
-        let blade = sweep(&[(0.0, 0.1), (0.02, 0.0), (0.0, -0.1), (-0.02, 0.0)], Curve::Line(1.0), 0.0, 0.0);
-        assert!(!blade.tri.is_empty());
-    }
-}
-
 /// Spur gear in the XY plane, extruded along Z. `tooth` = tooth height; `hole` = axle hole radius (0 = none).
 /// Tooth pitch matches for gears of equal `radius / teeth`, so such pairs mesh.
 pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32) -> Geo {
@@ -496,4 +471,28 @@ pub fn gear(teeth: usize, radius: f32, depth: f32, tooth: f32, hole: f32) -> Geo
         }
     }
     g.finish()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every triangle's stored normals should point the same way as the outward direction
+    /// from the mesh centre (true for these convex builders).
+    fn outward(g: &Geo) -> bool {
+        g.tri.iter().all(|t| {
+            let p = (g.pos[t[0] as usize] + g.pos[t[1] as usize] + g.pos[t[2] as usize]) / 3.0;
+            let n = g.nrm[t[0] as usize] + g.nrm[t[1] as usize] + g.nrm[t[2] as usize];
+            n.dot(p - g.center) >= -1e-4
+        })
+    }
+
+    #[test]
+    fn builders_have_outward_normals() {
+        assert!(outward(&cube(1.0, 2.0, 3.0)));
+        assert!(outward(&sphere(1.0, 16)));
+        assert!(outward(&cylinder(1.0, 2.0, 16)));
+        assert!(outward(&capsule(0.5, 1.0, 16)));
+        let blade = sweep(&[(0.0, 0.1), (0.02, 0.0), (0.0, -0.1), (-0.02, 0.0)], Curve::Line(1.0), 0.0, 0.0);
+        assert!(!blade.tri.is_empty());
+    }
 }
