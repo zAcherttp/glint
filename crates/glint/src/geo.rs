@@ -1,4 +1,4 @@
-//! Meshes: geometry builders and an OBJ loader. Normals are always analytic / outward.
+//! Meshes: geometry builders and an OBJ loader (glTF lives in `gltf.rs`). Normals are always analytic / outward.
 
 use crate::glintfile::Val;
 use crate::math::{v3, PI, V3};
@@ -22,6 +22,12 @@ impl Geo {
     }
     fn tri(&mut self, a: u32, b: u32, c: u32) {
         self.tri.push([a, b, c]);
+    }
+    pub(crate) fn push_vert(&mut self, p: V3, n: V3) -> u32 {
+        self.vert(p, n)
+    }
+    pub(crate) fn push_tri(&mut self, a: u32, b: u32, c: u32) {
+        self.tri(a, b, c)
     }
     /// Flat quad a-b-c-d with a fixed normal.
     fn quad(&mut self, a: V3, b: V3, c: V3, d: V3, n: V3) {
@@ -374,11 +380,21 @@ fn pts2(v: &Val) -> Vec<(f32, f32)> {
     }
 }
 
-/// Build geometry from a `.glint` value: a builder call or an OBJ path string.
+/// Load a model file by extension: `.glb` / `.gltf` or OBJ.
+pub fn load_model(p: &Path) -> Result<Geo, String> {
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "glb" || ext == "gltf" {
+        crate::gltf::load(p)
+    } else {
+        load_obj(p)
+    }
+}
+
+/// Build geometry from a `.glint` value: a builder call or a model path string.
 pub fn build(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Geo {
     let num = |a: &[Val], i: usize, d: f32| a.get(i).and_then(Val::num).unwrap_or(d);
     match v {
-        Val::Str(path) => match load_obj(&dir.join(path)) {
+        Val::Str(path) => match load_model(&dir.join(path)) {
             Ok(g) => g,
             Err(e) => {
                 warn.push(format!("model: {e}"));
@@ -419,7 +435,7 @@ pub fn build(v: &Val, dir: &Path, warn: &mut Vec<String>) -> Geo {
             }
         },
         _ => {
-            warn.push("geometry must be a builder call or \"file.obj\"".into());
+            warn.push("geometry must be a builder call or a \"file.obj\" / \"file.glb\" path".into());
             cube(0.1, 0.1, 0.1)
         }
     }

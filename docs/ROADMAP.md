@@ -37,7 +37,8 @@ Content
       `clockwork` (spoked gears)
 - [x] `koi` (pond, caustics)
 - [x] Metaballs / SDF primitives rendered into the same G-buffer (hybrid raster + ray march)
-- [ ] GLB loader (meshes, PBR factors), then textures (PNG inflate)
+- [x] GLB / glTF loader (geometry, node transforms)
+- [ ] glTF PBR factors as materials, then textures (PNG inflate)
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning

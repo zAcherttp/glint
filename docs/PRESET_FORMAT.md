@@ -63,7 +63,8 @@ image height for objects at infinity, 0=off), `focus` (focus distance; default: 
 `transmission` (0..1: thin glass; the surface is composited over what is behind it, tinted by `base`).
 
 ### `[mesh <name>]`
-`geometry` = builder call or `"file.obj"`, `material`, `parent`, `position`, `rotation` (degrees xyz),
+`geometry` = builder call or a model path: `"file.obj"`, `"file.glb"` or `"file.gltf"` (glTF: every
+triangle mesh of the default scene, node transforms applied, merged into one mesh; materials come from the preset), `material`, `parent`, `position`, `rotation` (degrees xyz),
 `scale`, `cast_shadow`, `visible`, plus animation keys.
 
 ### `[light <name>]`

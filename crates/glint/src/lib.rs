@@ -29,6 +29,7 @@
 pub mod geo;
 pub mod gif;
 pub mod glintfile;
+pub mod gltf;
 pub mod glyph;
 pub mod math;
 pub mod png;

@@ -4,6 +4,7 @@
 - Engine (`glintfx`): CPU raster G-buffer, GGX, softbox/point/spot/directional lights, emissive proxies,
   shadow maps, SSAO, SSGI, TAA, particles, bloom, AgX/ACES, half-block/braille/halftone/ASCII output.
 - `.glint` preset format with animation tracks, procedural patterns and geometry builders; hot reload.
+- glTF 2.0 loader (`.glb`, `.gltf` with external or base64 buffers), dependency-free.
 - Patterns `caustics` (animated, shadowed by the sun) and `spots`.
 - Depth of field (camera `aperture`, `focus`; focuses on the target by default).
 - Screen-space reflections (`ssr`), `bricks` and `puddles` patterns, particle streaks (`stretch`).
