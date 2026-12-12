@@ -265,6 +265,10 @@ pub struct Maps {
     pub mr: Option<std::sync::Arc<Texture>>,
     /// emissive colour (sRGB)
     pub emissive: Option<std::sync::Arc<Texture>>,
+    /// tangent-space normal map (linear, glTF convention: +x along u, +y towards the image top)
+    pub normal: Option<std::sync::Arc<Texture>>,
+    /// strength of `normal` (glTF `normalTexture.scale`)
+    pub normal_scale: f32,
 }
 
 impl Material {

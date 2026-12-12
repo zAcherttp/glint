@@ -129,3 +129,28 @@ fn progressive_jpeg_is_refused_and_mutations_never_panic() {
         let _ = glintfx::jpeg::decode(&src[..cut]);
     }
 }
+
+/// A camera-facing quad whose normal map tilts every normal 37 degrees towards +u (world +x). Lit from +x
+/// it must come out much brighter than lit from -x; a flat quad would be the same both ways.
+#[test]
+fn normal_map_tilts_shading_towards_u() {
+    let g = glintfx::geo::load_model(&data("normal_quad.gltf")).unwrap();
+    assert!(g.parts[0].maps.normal.is_some(), "normalTexture decoded");
+    assert_eq!(g.parts[0].maps.normal_scale, 1.0);
+    let lum = |dx: f32| {
+        let src = format!(
+            "[render]\nao = 0\ngi = 0\nbloom = 0\ntaa = 0\nvignette = 0\nscale = 1\n\
+             [environment]\nambient = 0\nsky_background = off\n\
+             [camera]\neye = 0 0 3\ntarget = 0 0 0\nfov = 40\n\
+             [mesh quad]\ngeometry = \"normal_quad.gltf\"\n\
+             [light sun]\ntype = directional\ndirection = {dx} 0 -0.3\nintensity = 2\nshadows = off\n"
+        );
+        let scene = glintfx::load_preset_str(&src, &data("")).unwrap();
+        let (r, _) = glintfx::render_offscreen(&scene, 40, 20, 0.0, 1);
+        let c = r.out[(r.h / 2) * r.w + r.w / 2];
+        c.x + c.y + c.z
+    };
+    let (from_right, from_left) = (lum(-1.0), lum(1.0));
+    assert!(from_right > 0.2, "lit from +x: {from_right}");
+    assert!(from_right > from_left * 3.0, "+x {from_right} vs -x {from_left}");
+}

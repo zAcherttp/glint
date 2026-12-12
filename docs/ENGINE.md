@@ -62,6 +62,9 @@ katana costs about the same as a cube.
 - Per pixel writes: view depth, world position, normal, object-space position (procedural patterns are
   evaluated on it, so they stick to moving meshes), UV (glTF textures), material id. Surface properties
   (base, metallic, roughness, textures, patterns) are evaluated later in the lighting pass, per pixel.
+- Normal maps are the exception: they are applied here, so AO, SSR and lighting all see the bumped normal.
+  Per triangle, dP/du and -dP/dv (glTF's image "up") give the tangent frame; per pixel it is Gram-Schmidt
+  orthogonalised against the interpolated normal and the texel (×2−1, x/y times `scale`) is mapped through it.
 - Thin glass goes into a second G-buffer and is composited over the opaque result.
 - Sub-pixel jitter from Halton(2,3) per frame (feeds TAA).
 

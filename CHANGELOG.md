@@ -23,6 +23,7 @@
 - Split-tone colour grade: `tint_shadows`, `tint_mids`, `tint_highlights`.
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.
 - Screen-space contact shadows (`contact_shadows`), on in clockwork.
+- glTF normal maps (`normalTexture` with `scale`); tangents derived from UVs, applied in the G-buffer pass.
 - `aurora` preset and the `curtain` emission pattern; sphere-light specular for soft point and spot lights.
 - Braille mode fits two colours per cell, so colour fills the cell instead of dots on a flat background.
 - Fix: narrow spot lights never reached full strength (penumbra was a fixed 0.05 in cosine).

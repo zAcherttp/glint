@@ -1,10 +1,11 @@
 //! glTF 2.0 geometry loader (`.glb`, or `.gltf` with an external or base64 buffer). Dependency-free.
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
-//! (matrix or TRS) applied. Materials come along as PBR factors plus base-colour, metallic-roughness and
-//! emissive textures (PNG or baseline JPEG) with the UV set they name (`Geo::parts`, one part index per
-//! triangle), used when the preset names no material. Normal/occlusion maps, samplers (textures always
-//! repeat), sparse accessors, skins and animation are ignored.
+//! (matrix or TRS) applied. Materials come along as PBR factors plus base-colour, metallic-roughness,
+//! emissive and normal textures (PNG or baseline JPEG) with the UV set they name (`Geo::parts`, one part
+//! index per triangle), used when the preset names no material. Tangents are derived per triangle from the
+//! UVs (a `TANGENT` attribute is ignored). Occlusion maps, samplers (textures always repeat), sparse
+//! accessors, skins and animation are ignored.
 
 use crate::geo::{Geo, Part};
 use crate::math::{v3, Mat4, V3};
@@ -490,7 +491,7 @@ pub fn load(path: &Path) -> Result<Geo, String> {
 }
 
 /// glTF materials as PBR factors plus the base-colour, metallic-roughness and emissive textures (PNG or
-/// baseline JPEG). Missing factors take the spec defaults; normal and occlusion maps are ignored.
+/// baseline JPEG), and the normal map. Missing factors take the spec defaults; occlusion maps are ignored.
 fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
     let json = &doc.json;
     let list = json.get("materials").map(Json::arr).unwrap_or(&[]);
@@ -519,12 +520,16 @@ fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
                     .iter()
                     .find_map(|k| pbr?.get(k)?.get("texCoord")?.idx())
                     .or_else(|| m.get("emissiveTexture")?.get("texCoord")?.idx())
+                    .or_else(|| m.get("normalTexture")?.get("texCoord")?.idx())
                     .unwrap_or(0)
                     .min(7) as u8,
                 maps: Maps {
                     base: slot(pbr, "baseColorTexture").and_then(|ti| texture(doc, dir, ti, true)),
                     mr: slot(pbr, "metallicRoughnessTexture").and_then(|ti| texture(doc, dir, ti, false)),
                     emissive: slot(Some(m), "emissiveTexture").and_then(|ti| texture(doc, dir, ti, true)),
+                    normal: slot(Some(m), "normalTexture").and_then(|ti| texture(doc, dir, ti, false)),
+                    normal_scale: m.get("normalTexture").and_then(|t| t.get("scale")).and_then(Json::num).unwrap_or(1.0)
+                        as f32,
                 },
             }
         })

@@ -649,6 +649,10 @@ fn raster_gbuf(
             let uv = |k: usize| geo.uv.get(k).copied().unwrap_or([0.0; 2]);
             let mk = |k: usize| CV { c: vp.project(wp[k]), wp: wp[k], n: wn[k], op: geo.pos[k], uv: uv(k) };
             let tri = [mk(t[0] as usize), mk(t[1] as usize), mk(t[2] as usize)];
+            let bump = scene.materials[mat as usize].maps.normal.as_deref().and_then(|tex| {
+                let (tan, up) = uv_frame(&tri)?;
+                Some((tex, scene.materials[mat as usize].maps.normal_scale, tan, up))
+            });
             if tri.iter().all(|v| v.c[3] < near) {
                 continue;
             }
@@ -670,17 +674,51 @@ fn raster_gbuf(
                     if z < g.depth[i] {
                         g.depth[i] = z;
                         g.pos[i] = a.wp * bc[0] + b.wp * bc[1] + c.wp * bc[2];
-                        g.nrm[i] = (a.n * bc[0] + b.n * bc[1] + c.n * bc[2]).norm();
+                        let n = (a.n * bc[0] + b.n * bc[1] + c.n * bc[2]).norm();
                         g.opos[i] = a.op * bc[0] + b.op * bc[1] + c.op * bc[2];
-                        g.uv[i] = [
+                        let uv = [
                             a.uv[0] * bc[0] + b.uv[0] * bc[1] + c.uv[0] * bc[2],
                             a.uv[1] * bc[0] + b.uv[1] * bc[1] + c.uv[1] * bc[2],
                         ];
+                        g.nrm[i] = match bump {
+                            Some((tex, k, tan, up)) => bump_normal(n, tan, up, tex.sample(uv[0], uv[1]), k),
+                            None => n,
+                        };
+                        g.uv[i] = uv;
                         g.mat[i] = mat;
                     }
                 });
             }
         }
+    }
+}
+
+/// World-space directions of +u and of the image's "up" (-v) across a triangle, for tangent-space normal
+/// maps; `None` for degenerate UVs.
+fn uv_frame(t: &[CV; 3]) -> Option<(V3, V3)> {
+    let (e1, e2) = (t[1].wp - t[0].wp, t[2].wp - t[0].wp);
+    let (du1, dv1, du2, dv2) =
+        (t[1].uv[0] - t[0].uv[0], t[1].uv[1] - t[0].uv[1], t[2].uv[0] - t[0].uv[0], t[2].uv[1] - t[0].uv[1]);
+    let r = du1 * dv2 - du2 * dv1;
+    if r.abs() < 1e-12 {
+        return None;
+    }
+    let dpdu = (e1 * dv2 - e2 * dv1) * (1.0 / r);
+    let dpdv = (e2 * du1 - e1 * du2) * (1.0 / r);
+    (dpdu.len() > 1e-12 && dpdv.len() > 1e-12).then(|| (dpdu, dpdv * -1.0))
+}
+
+/// Perturb the interpolated normal `n` by a tangent-space normal-map texel (0..1 per channel), with the
+/// frame Gram-Schmidt-orthogonalised against `n` at this pixel.
+pub(crate) fn bump_normal(n: V3, tan: V3, up: V3, texel: V3, scale: f32) -> V3 {
+    let t = (tan - n * n.dot(tan)).norm();
+    let b = (up - n * n.dot(up) - t * t.dot(up)).norm();
+    let m = texel * 2.0 - V3::splat(1.0);
+    let p = t * (m.x * scale) + b * (m.y * scale) + n * m.z.max(0.0);
+    if p.dot(p) > 1e-12 && p.x.is_finite() {
+        p.norm()
+    } else {
+        n
     }
 }
 
