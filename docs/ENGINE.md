@@ -130,7 +130,7 @@ Measure frame time; nudge `scale` between 0.5 and 1.0 to hold the fps target. Th
 |---|---|---|
 | `half` | 1x2 | `▀` with fg = top, bg = bottom. Best colour fidelity. Default. |
 | `quad` | 2x2 | quadrant blocks, 2 colours per cell picked by 2-means |
-| `braille` | 2x4 | dots on/off, fg colour = mean of "on" dots. Highest detail. |
+| `braille` | 2x4 | two-colour fit per cell (2-means on luma): dots carry the bright cluster, the cell background the dark one. Highest detail. |
 | `halftone` | 2x4 | braille with a 45 degree clustered-dot screen threshold, which gives printed halftone dots |
 | `ascii` | 1x1 | luminance ramp, coloured fg |
 

@@ -1,7 +1,7 @@
 //! Display pixels -> terminal cells (glyph + fg + bg).
 
 use crate::math::{smoothstep, V3};
-use crate::scene::{ColorDepth, Dither, Mode, RenderCfg};
+use crate::scene::{ColorDepth, Mode, RenderCfg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -181,7 +181,23 @@ impl Glypher {
                             Cell { ch: QUAD[mask as usize], fg: fq, bg: bq }
                         }
                     }
-                    Mode::Braille | Mode::Halftone => {
+                    Mode::Braille => {
+                        // two-colour cell: dots carry the brighter cluster, the cell background the darker
+                        // one, so colour fills the whole cell and the dots add 2x4 detail
+                        let mut px = [V3::ZERO; 8];
+                        for (k, p) in px.iter_mut().enumerate() {
+                            let (x, y) = (cx * 2 + (k & 1), cy * 4 + (k >> 1));
+                            *p = posterize(sample(x, y), bg, cfg.levels, bayer(x, y));
+                        }
+                        let (bits, fg, bgc) = fit_braille(&px);
+                        let (fq, bq) = (quant(fg, depth, 0.5), quant(bgc, depth, 0.5));
+                        if bits == 0 || fq == bq {
+                            Cell { ch: ' ', fg: bq, bg: bq }
+                        } else {
+                            Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg: fq, bg: bq }
+                        }
+                    }
+                    Mode::Halftone => {
                         // braille dot bit layout: (col, row) -> bit
                         const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
                         let mut bits = 0u8;
@@ -196,13 +212,7 @@ impl Glypher {
                                 // brightness above the background drives dot coverage
                                 let l = ((c.luma() - bgl) / (1.0 - bgl)).clamp(0.0, 1.0);
                                 all += l;
-                                let thr = match (cfg.mode, cfg.dither) {
-                                    (Mode::Halftone, _) | (_, Dither::Halftone) => {
-                                        halftone(x, y, cfg.halftone_angle, cfg.halftone_cell)
-                                    }
-                                    (_, Dither::Bayer) => bayer(x, y),
-                                    (_, Dither::None) => 0.5,
-                                };
+                                let thr = halftone(x, y, cfg.halftone_angle, cfg.halftone_cell);
                                 // gamma lift so dark midtones still get some dots
                                 if l.powf(0.75) > thr {
                                     bits |= BITS[dy][dx];
@@ -306,4 +316,38 @@ fn fit_quad(px: &[V3; 4]) -> (u8, V3, V3) {
     } else {
         (!mask & 0x0f, b, a)
     }
+}
+
+/// Two-colour fit of a 2x4 braille cell (pixels row-major: k & 1 = column, k >> 1 = row).
+/// Returns (dot bits, dot colour, background colour); bits = 0 means "flat cell, use the background".
+fn fit_braille(px: &[V3; 8]) -> (u8, V3, V3) {
+    const BITS: [u8; 8] = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];
+    let mean = px.iter().fold(V3::ZERO, |a, p| a + *p) * 0.125;
+    // 2-means on luma, seeded at the mean
+    let mut thr = mean.luma();
+    let (mut hi, mut lo, mut bits) = (mean, mean, 0u8);
+    for _ in 0..3 {
+        let (mut sh, mut nh, mut sl, mut nl) = (V3::ZERO, 0.0, V3::ZERO, 0.0);
+        bits = 0;
+        for (k, p) in px.iter().enumerate() {
+            if p.luma() > thr {
+                sh += *p;
+                nh += 1.0;
+                bits |= BITS[k];
+            } else {
+                sl += *p;
+                nl += 1.0;
+            }
+        }
+        if nh == 0.0 || nl == 0.0 {
+            return (0, mean, mean);
+        }
+        (hi, lo) = (sh / nh, sl / nl);
+        thr = (hi.luma() + lo.luma()) * 0.5;
+    }
+    // low contrast: a flat cell keeps full colour fidelity (dots never cover the whole cell)
+    if (hi - lo).max_c() < 0.04 {
+        return (0, mean, mean);
+    }
+    (bits, hi, lo)
 }
