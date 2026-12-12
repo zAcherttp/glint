@@ -23,6 +23,7 @@
 - Split-tone colour grade: `tint_shadows`, `tint_mids`, `tint_highlights`.
 - glTF materials: PBR factors per primitive when the mesh section names no `material`.
 - Screen-space contact shadows (`contact_shadows`), on in clockwork.
+- Real-pixel modes: `sixel` (per-frame median-cut palette) and `kitty`; `snap x.six` / `x.kitty` writes one frame.
 - Motion vectors: the rasteriser carries each pixel's last-frame position, so TAA reprojects moving meshes
   properly; `motion_blur` adds McGuire-style reconstruction-filter motion blur.
 - Previews and GIFs draw every printable ASCII character from a built-in 5x7 bitmap font.

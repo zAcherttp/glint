@@ -40,7 +40,8 @@ Later sections may reference earlier ones by name (`parent = blade`, `material =
 `name`, `author`, `description`, `version`.
 
 ### `[render]`
-`mode` (half|quad|braille|halftone|ascii|shape; `shape` is ASCII chosen by glyph shape: each cell is sampled
+`mode` (half|quad|braille|halftone|ascii|shape|sixel|kitty; `sixel` / `kitty` send real pixels through
+those graphics protocols at 2x4 pixels per cell; `shape` is ASCII chosen by glyph shape: each cell is sampled
 in six staggered circles and gets the printable character whose own ink coverage in those circles is nearest, so
 edges come out as `_ / | ' -` rather than a blur; `shape_contrast` (default 2, 1 = off) crushes a cell's darker
 circles towards its brightest one, and `shape_edges` (default 2, 1 = off) first crushes a circle that has

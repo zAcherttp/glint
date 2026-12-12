@@ -23,7 +23,7 @@ pub fn cell_pixels(mode: Mode) -> (usize, usize, f32) {
     match mode {
         Mode::Half => (1, 2, 1.0),
         Mode::Quad => (2, 2, 2.0),
-        Mode::Braille | Mode::Halftone => (2, 4, 1.0),
+        Mode::Braille | Mode::Halftone | Mode::Sixel | Mode::Kitty => (2, 4, 1.0),
         Mode::Ascii => (1, 1, 2.0),
         Mode::Shape => (2, 3, 4.0 / 3.0),
     }
@@ -242,6 +242,12 @@ impl Glypher {
                 Cell { ch, fg, bg: bg8 }
             }
         };
+        if matches!(cfg.mode, Mode::Sixel | Mode::Kitty) {
+            // pixel modes bypass cells: a half-block approximation keeps snapshots, `.cast` and stats working
+            let mut c = cfg.clone();
+            c.mode = Mode::Half;
+            return self.build(src, sw, sh, &c, bg, out);
+        }
         if cfg.mode == Mode::Shape {
             out.clear();
             out.resize(self.cols * self.rows, Cell { ch: ' ', fg: bg8, bg: bg8 });
@@ -336,7 +342,7 @@ impl Glypher {
                             Cell { ch: char::from_u32(0x2800 + bits as u32).unwrap_or(' '), fg, bg: bg8 }
                         }
                     }
-                    Mode::Shape => unreachable!("shape mode returns above"),
+                    Mode::Shape | Mode::Sixel | Mode::Kitty => unreachable!("handled above"),
                     Mode::Ascii => {
                         let ramp = &cfg.ramp;
                         let c = sample(cx, cy);

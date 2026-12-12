@@ -163,6 +163,7 @@ undo in reverse order. Presets with a fixed `scale` skip it. The glyph stage ups
 | `braille` | 2x4 | two-colour fit per cell (2-means on luma): dots carry the bright cluster, the cell background the dark one. Highest detail. |
 | `halftone` | 2x4 | braille with a 45 degree clustered-dot screen threshold, which gives printed halftone dots |
 | `ascii` | 1x1 | luminance ramp (`ramp`: standard, short, long, blocks or a literal), coloured fg |
+| `sixel` / `kitty` | 2x4 | no glyphs: the display buffer goes out as an image. Sixel: 5-bit ordered dither, median-cut palette (256) per frame, one pass per six-row band into per-colour bit rows, run-length coded, pixels replicated to the cell size. Kitty: base64 RGB, image and placement id 1 replaced each frame, scaled to cols x rows by the terminal |
 | `shape` | 2x3 | six staggered circles per cell (5 bilinear taps each) give a lightness vector; cells whose circle spread is under `shape_flat` × their max take the `ramp` character for their mean instead;
 otherwise a directional step first: each circle against the max of itself and the outer points beside it (10 points just
 outside the cell; the article's widened mapping) with exponent `shape_edges`; then global contrast

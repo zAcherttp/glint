@@ -32,7 +32,7 @@ USAGE:
 PRESET is a built-in name, a folder, or a .glint file.
 
 FLAGS:
-  --mode half|quad|braille|halftone|ascii|shape   --color truecolor|256|16
+  --mode half|quad|braille|halftone|ascii|shape|sixel|kitty   --color truecolor|256|16
   --fps N   --scale auto|0.3..1   --size COLSxROWS   --stats
   --cycle SECONDS   --time-scale X
   --mouse   exit on mouse movement or clicks too, not only on keys
@@ -103,6 +103,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     "halftone" => Mode::Halftone,
                     "ascii" => Mode::Ascii,
                     "shape" => Mode::Shape,
+                    "sixel" => Mode::Sixel,
+                    "kitty" => Mode::Kitty,
                     m => return Err(format!("unknown mode `{m}`")),
                 })
             }

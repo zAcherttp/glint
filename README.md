@@ -31,6 +31,15 @@ glint list
 
 Any key exits; with `--mouse`, so does moving the mouse.
 
+## Real pixels
+
+Terminals with a graphics protocol get the frame itself instead of glyphs: `glint neon --mode sixel` (Windows
+Terminal 1.22+, WezTerm, foot, mlterm, xterm `-ti vt340`) or `--mode kitty` (kitty, WezTerm, Ghostty, Konsole).
+Sixel frames use a palette fitted to each frame (median cut, 256 colours) and come out at 20-300 KB; kitty frames are
+raw RGB that the terminal scales to the window. `glint snap neon neon.six` writes one frame to `cat` later.
+
+<p align="center"><img src="docs/media/neon-sixel.png" width="70%" alt="neon through sixel"></p>
+
 ## As a real screensaver
 
 tmux, after 10 idle minutes (any key returns to your session):
@@ -81,7 +90,7 @@ Full example: [crates/glint/examples/ring.rs](crates/glint/examples/ring.rs)
 | `glint record PRESET out.cast` | asciinema recording of the real escape stream (`asciinema play out.cast`) |
 | `glint bench PRESET` | per-stage timings |
 
-Flags: `--mode half|quad|braille|halftone|ascii|shape`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
+Flags: `--mode half|quad|braille|halftone|ascii|shape|sixel|kitty`, `--color truecolor|256|16`, `--fps`, `--scale auto|0.3..1`,
 `--size COLSxROWS`, `--stats`, `--cycle SECONDS`, `--time-scale X`, and `--set SECTION:KEY=VALUE` (repeatable) to
 override any preset key without editing the file: `glint orbs --set render:ssr=1 --set "material gold:base=#20ff40"`.
 `--mode shape` picks each ASCII character by the shape of the light in its cell, not only its brightness

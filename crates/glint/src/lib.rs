@@ -35,6 +35,7 @@ pub mod glyph;
 pub mod inflate;
 pub mod jpeg;
 pub mod math;
+pub mod pixels;
 pub mod png;
 pub mod pool;
 pub mod present;

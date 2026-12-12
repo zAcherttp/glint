@@ -372,6 +372,10 @@ pub enum Mode {
     Ascii,
     /// ASCII picked by shape: six sampling circles per cell matched against the glyphs' own coverage
     Shape,
+    /// real pixels through the sixel graphics protocol
+    Sixel,
+    /// real pixels through the kitty graphics protocol
+    Kitty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -568,6 +572,8 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
         "halftone" => Mode::Halftone,
         "ascii" => Mode::Ascii,
         "shape" => Mode::Shape,
+        "sixel" => Mode::Sixel,
+        "kitty" => Mode::Kitty,
         "half" => Mode::Half,
         "quad" => Mode::Quad,
         other => {

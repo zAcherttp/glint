@@ -107,6 +107,7 @@ mod live {
         let mut notice: Option<(String, Instant)> = None;
         // frames in a row that changed nothing on screen: a still image drops to 2 fps
         let mut still = 0u32;
+        let mut kitty_used = false;
 
         'outer: loop {
             let frame_start = Instant::now();
@@ -192,12 +193,41 @@ mod live {
                     presenter.invalidate();
                 }
             }
-            let bytes = presenter.encode(&cells, scene.render.color);
+            let pixel_mode = matches!(scene.render.mode, Mode::Sixel | Mode::Kitty);
+            let frame_bytes;
+            let bytes: &str = if pixel_mode {
+                // the display buffer itself, faded like the cells, as one graphics-protocol image at home
+                let k = if fade < 1.0 { fade * fade * (3.0 - 2.0 * fade) } else { 1.0 };
+                let rgb: Vec<u8> = r
+                    .out
+                    .iter()
+                    .flat_map(|c| [c.x, c.y, c.z])
+                    .map(|v| (v * k * 255.0).round().clamp(0.0, 255.0) as u8)
+                    .collect();
+                let img = if scene.render.mode == Mode::Kitty {
+                    crate::pixels::kitty(&rgb, r.w, r.h, cols, rows)
+                } else {
+                    // replicate pixels up to the terminal's cell size (fallback 8x16 per cell)
+                    let (cw, ch) = terminal::window_size()
+                        .ok()
+                        .filter(|s| s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0)
+                        .map(|s| (s.width as usize / s.columns as usize, s.height as usize / s.rows as usize))
+                        .unwrap_or((8, 16));
+                    let sx = (cols * cw / r.w.max(1)).max(1);
+                    let sy = (rows * ch / r.h.max(1)).max(1);
+                    crate::pixels::sixel(&rgb, r.w, r.h, sx, sy)
+                };
+                frame_bytes = format!("\x1b[?2026h\x1b[H{img}\x1b[?2026l");
+                &frame_bytes
+            } else {
+                presenter.encode(&cells, scene.render.color)
+            };
             bytes_avg = bytes_avg * 0.9 + bytes.len() as f32 * 0.1;
             still = if bytes.is_empty() { still.saturating_add(1) } else { 0 };
             if out.write_all(bytes.as_bytes()).and_then(|_| out.flush()).is_err() {
                 break;
             }
+            kitty_used |= scene.render.mode == Mode::Kitty;
 
             // dynamic resolution: hold the fps target
             acc_ms += render_ms;
@@ -235,6 +265,10 @@ mod live {
                 let _ = event::poll(Duration::from_secs_f32(target - spent));
             }
             fps_avg = fps_avg * 0.9 + (1.0 / frame_start.elapsed().as_secs_f32().max(1e-4)) * 0.1;
+        }
+        if kitty_used {
+            // drop the kitty image so it does not outlive the screensaver
+            let _ = out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
         }
         Ok(())
     }
@@ -355,6 +389,18 @@ pub fn snap(scene: &Scene, cols: usize, rows: usize, t: f32, out: &Path) -> Resu
         text.push_str("\x1b[0m\n");
         std::fs::write(out, text).map_err(|e| e.to_string())?;
         return Ok(format!("wrote {}", out.display()));
+    }
+    if ext == "six" || ext == "sixel" || ext == "kitty" {
+        // a graphics-protocol image file: `cat` it in a terminal that speaks sixel / kitty
+        let rgb: Vec<u8> =
+            r.out.iter().flat_map(|c| [c.x, c.y, c.z]).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8).collect();
+        let img = if ext == "kitty" {
+            crate::pixels::kitty(&rgb, r.w, r.h, cols, rows)
+        } else {
+            crate::pixels::sixel(&rgb, r.w, r.h, (cols * 8 / r.w).max(1), (rows * 16 / r.h).max(1))
+        };
+        std::fs::write(out, format!("{img}\n")).map_err(|e| e.to_string())?;
+        return Ok(format!("wrote {} ({} KB, {}x{} px source)", out.display(), img.len() / 1024, r.w, r.h));
     }
     let (w, h, img) = preview_rgb(&cells, cols, rows);
     png::write_rgb(out, w, h, &img).map_err(|e| e.to_string())?;
