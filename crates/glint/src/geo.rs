@@ -28,8 +28,8 @@ pub struct Part {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: V3,
-    /// decoded base-colour texture (PNG or baseline JPEG)
-    pub texture: Option<std::sync::Arc<crate::scene::Texture>>,
+    /// decoded textures (PNG or baseline JPEG)
+    pub maps: crate::scene::Maps,
 }
 
 impl Geo {

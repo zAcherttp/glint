@@ -141,8 +141,17 @@ impl Texture {
     }
     /// Decode PNG or baseline JPEG bytes (sniffed from the signature).
     pub fn decode(bytes: &[u8]) -> Result<Texture, String> {
+        Texture::decode_as(bytes, true)
+    }
+    /// Decode with (`srgb`) or without the sRGB-to-linear conversion; data maps such as roughness are linear.
+    pub fn decode_as(bytes: &[u8], srgb: bool) -> Result<Texture, String> {
         let img = if crate::jpeg::is_jpeg(bytes) { crate::jpeg::decode(bytes)? } else { crate::png::decode(bytes)? };
-        Ok(Texture::from_rgba(&img))
+        Ok(if srgb { Texture::from_rgba(&img) } else { Texture::from_rgba_linear(&img) })
+    }
+    /// Raw 0..1 values, no colour conversion.
+    pub fn from_rgba_linear(img: &crate::png::Rgba) -> Texture {
+        let px = img.px.iter().map(|p| v3(p[0] as f32, p[1] as f32, p[2] as f32) * (1.0 / 255.0)).collect();
+        Texture { w: img.w, h: img.h, px }
     }
     /// Convert decoded sRGB pixels to a linear texture.
     pub fn from_rgba(img: &crate::png::Rgba) -> Texture {
@@ -236,8 +245,19 @@ pub struct Material {
     pub pattern: Pattern,
     /// 0 = opaque; > 0 = thin glass passing this fraction of the light behind it (tinted by `base`)
     pub transmission: f32,
-    /// base-colour texture sampled with the mesh's UVs (glTF `baseColorTexture`)
-    pub texture: Option<std::sync::Arc<Texture>>,
+    /// textures sampled with the mesh's UVs (from glTF)
+    pub maps: Maps,
+}
+
+/// glTF texture slots, sampled with the mesh's UVs. Factors (`base`, `metallic`, ...) multiply them.
+#[derive(Clone, Debug, Default)]
+pub struct Maps {
+    /// base colour (sRGB)
+    pub base: Option<std::sync::Arc<Texture>>,
+    /// metallic-roughness (linear): green = roughness, blue = metallic
+    pub mr: Option<std::sync::Arc<Texture>>,
+    /// emissive colour (sRGB)
+    pub emissive: Option<std::sync::Arc<Texture>>,
 }
 
 impl Material {
@@ -251,7 +271,7 @@ impl Material {
             strength: Track::fixed(V3::ONE),
             pattern: Pattern::None,
             transmission: 0.0,
-            texture: None,
+            maps: Maps::default(),
         }
     }
 }
@@ -632,7 +652,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                     strength: track1(s, "emissive_strength", 1.0, seed, &mut warn),
                     pattern: s.get("pattern").map(|p| parse_pattern(p, dir, &mut warn)).unwrap_or(Pattern::None),
                     transmission: s.f("transmission", 0.0).clamp(0.0, 1.0),
-                    texture: None,
+                    maps: Maps::default(),
                 };
                 mat_ix.insert(s.name.clone(), materials.len());
                 materials.push(m);
@@ -663,7 +683,7 @@ pub fn build(doc: &Doc, dir: &Path) -> Scene {
                             metallic: p.metallic,
                             roughness: p.roughness,
                             emissive: p.emissive,
-                            texture: p.texture.clone(),
+                            maps: p.maps.clone(),
                             ..Material::default_grey()
                         });
                     }

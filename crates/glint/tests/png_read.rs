@@ -79,7 +79,8 @@ fn gltf_texture_and_uvs() {
     assert_eq!(g.uv.len(), g.pos.len(), "one UV per vertex");
     // first triangle is (0,1,2): uv (0,1) (1,1) (1,0)
     assert_eq!(&g.uv[..3], &[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]);
-    let tex = g.parts[0].texture.as_ref().expect("baseColorTexture decoded");
+    let tex = g.parts[0].maps.base.as_ref().expect("baseColorTexture decoded");
+    assert!(g.parts[0].maps.mr.is_none() && g.parts[0].maps.emissive.is_none());
     assert_eq!((tex.w, tex.h), (13, 7));
     assert_eq!(g.parts[0].metallic, 0.0);
 }

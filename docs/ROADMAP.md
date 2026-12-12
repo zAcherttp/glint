@@ -43,7 +43,8 @@ Content
 - [x] PNG decoder (inflate, all colour types and filters) and the `image` pattern
 - [x] glTF base-colour textures (PNG) with UVs through the rasteriser
 - [x] Baseline JPEG decoder (glTF textures, `image` pattern)
-- [ ] Normal / roughness maps; progressive JPEG
+- [x] glTF metallic-roughness and emissive textures
+- [ ] Normal maps (needs tangents); progressive JPEG
 
 Engine
 - [ ] SIMD rasteriser (8-wide edge functions), tile binning

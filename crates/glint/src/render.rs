@@ -931,12 +931,30 @@ struct Surf {
     emit: V3,
     /// light that comes through the water surface (caustics): dimmed by the sun's shadow (30% stays: scattered light)
     sunlit: V3,
+    /// emissive texture multiplier (1 without one)
+    emit_map: V3,
 }
 
 fn surface(m: &Material, op: V3, uv: [f32; 2], t: f32) -> Surf {
-    let mut s = Surf { base: m.base, metal: m.metallic, rough: m.roughness, emit: V3::ZERO, sunlit: V3::ZERO };
-    if let Some(tex) = &m.texture {
-        s.base = s.base * tex.sample(uv[0], uv[1]); // glTF convention: v runs down the image
+    let mut s = Surf {
+        base: m.base,
+        metal: m.metallic,
+        rough: m.roughness,
+        emit: V3::ZERO,
+        sunlit: V3::ZERO,
+        emit_map: V3::ONE,
+    };
+    // glTF textures (v runs down the image, as in glTF)
+    if let Some(tex) = &m.maps.base {
+        s.base = s.base * tex.sample(uv[0], uv[1]);
+    }
+    if let Some(tex) = &m.maps.mr {
+        let mr = tex.sample(uv[0], uv[1]);
+        s.rough = (s.rough * mr.y).max(0.02);
+        s.metal *= mr.z;
+    }
+    if let Some(tex) = &m.maps.emissive {
+        s.emit_map = tex.sample(uv[0], uv[1]);
     }
     let comp = |a: usize| [op.x, op.y, op.z][a];
     match &m.pattern {
@@ -1181,7 +1199,9 @@ fn shade(
     let (sc, sk) = ssr[i];
     col += fr * (env.sky(refl) * ao_k).lerp(sc, sk * cfg.ssr.min(1.0));
     col += diff_c * gi * cfg.gi;
-    col += m.emissive * fe.strength[g.mat[i] as usize] + s.emit + s.sunlit * (0.3 + 0.7 * sun_vis.unwrap_or(1.0));
+    col += m.emissive * s.emit_map * fe.strength[g.mat[i] as usize]
+        + s.emit
+        + s.sunlit * (0.3 + 0.7 * sun_vis.unwrap_or(1.0));
 
     if env.fog_density > 0.0 {
         let d = (p - fe.eye).len();

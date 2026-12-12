@@ -1,13 +1,13 @@
 //! glTF 2.0 geometry loader (`.glb`, or `.gltf` with an external or base64 buffer). Dependency-free.
 //!
 //! Every triangle primitive of the default scene is flattened into one `Geo`, with node transforms
-//! (matrix or TRS) applied. Materials come along as PBR factors plus a base-colour texture (PNG or baseline
-//! JPEG) with `TEXCOORD_0` UVs (`Geo::parts`, one part index per triangle), used when the preset names no
-//! material. The other texture slots, skins and animation are ignored.
+//! (matrix or TRS) applied. Materials come along as PBR factors plus base-colour, metallic-roughness and
+//! emissive textures (PNG or baseline JPEG) with `TEXCOORD_0` UVs (`Geo::parts`, one part index per
+//! triangle), used when the preset names no material. Normal/occlusion maps, skins and animation are ignored.
 
 use crate::geo::{Geo, Part};
 use crate::math::{v3, Mat4, V3};
-use crate::scene::Texture;
+use crate::scene::{Maps, Texture};
 use std::path::Path;
 
 // ---------- minimal JSON ----------
@@ -478,14 +478,14 @@ pub fn load(path: &Path) -> Result<Geo, String> {
             metallic: 0.0,
             roughness: 0.6,
             emissive: V3::ZERO,
-            texture: None,
+            maps: Maps::default(),
         });
     }
     Ok(g.finish())
 }
 
-/// glTF materials as PBR factors plus the base-colour texture (PNG or baseline JPEG). Missing factors take
-/// the spec defaults; the other texture slots are ignored.
+/// glTF materials as PBR factors plus the base-colour, metallic-roughness and emissive textures (PNG or
+/// baseline JPEG). Missing factors take the spec defaults; normal and occlusion maps are ignored.
 fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
     let json = &doc.json;
     let list = json.get("materials").map(Json::arr).unwrap_or(&[]);
@@ -510,11 +510,11 @@ fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
                 metallic: f("metallicFactor", 1.0).clamp(0.0, 1.0),
                 roughness: f("roughnessFactor", 1.0).clamp(0.0, 1.0),
                 emissive: v(&e, 0.0) * strength,
-                texture: pbr
-                    .and_then(|p| p.get("baseColorTexture"))
-                    .and_then(|t| t.get("index"))
-                    .and_then(Json::idx)
-                    .and_then(|ti| texture(doc, dir, ti)),
+                maps: Maps {
+                    base: slot(pbr, "baseColorTexture").and_then(|ti| texture(doc, dir, ti, true)),
+                    mr: slot(pbr, "metallicRoughnessTexture").and_then(|ti| texture(doc, dir, ti, false)),
+                    emissive: slot(Some(m), "emissiveTexture").and_then(|ti| texture(doc, dir, ti, true)),
+                },
             }
         })
         .collect()
@@ -522,7 +522,7 @@ fn materials(doc: &Doc, dir: &Path) -> Vec<Part> {
 
 /// Decode glTF texture `ti` (image from a bufferView, a data: URI or a file next to the model): PNG or
 /// baseline JPEG.
-fn texture(doc: &Doc, dir: &Path, ti: usize) -> Option<std::sync::Arc<Texture>> {
+fn texture(doc: &Doc, dir: &Path, ti: usize, srgb: bool) -> Option<std::sync::Arc<Texture>> {
     let src = doc.json.get("textures")?.at(ti)?.get("source")?.idx()?;
     let img = doc.json.get("images")?.at(src)?;
     let bytes = if let Some(bv) = img.get("bufferView").and_then(Json::idx) {
@@ -536,7 +536,12 @@ fn texture(doc: &Doc, dir: &Path, ti: usize) -> Option<std::sync::Arc<Texture>> 
             u => std::fs::read(dir.join(u)).ok()?,
         }
     };
-    Texture::decode(&bytes).ok().map(std::sync::Arc::new)
+    Texture::decode_as(&bytes, srgb).ok().map(std::sync::Arc::new)
+}
+
+/// Texture index of a material slot such as `{"baseColorTexture": {"index": 0}}`.
+fn slot(obj: Option<&Json>, key: &str) -> Option<usize> {
+    obj?.get(key)?.get("index")?.idx()
 }
 
 #[cfg(test)]
